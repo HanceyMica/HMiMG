@@ -6,8 +6,11 @@ import (
 
 	"hmimg-server-go/internal/auth"
 	"hmimg-server-go/internal/config"
+	"hmimg-server-go/internal/dbstate"
+	"hmimg-server-go/internal/models"
 
 	"github.com/gin-gonic/gin"
+	"gorm.io/gorm"
 )
 
 // Gin Context 中存储用户信息的键名常量
@@ -50,14 +53,97 @@ func RequireAuth(cfg config.Config) gin.HandlerFunc {
 			return
 		}
 
-		// 将解析出的用户信息存入 Gin Context，供后续处理器使用
-		c.Set(ContextUserIDKey, claims.ID)
-		c.Set(ContextUsernameKey, claims.Username)
-		c.Set(ContextRoleKey, claims.Role)
+		// 与数据库比对：令牌版本号不一致（改密/改角色）或用户已删除时令牌失效
+		db := dbstate.DB()
+		if db == nil {
+			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "Not installed"})
+			return
+		}
+		var user models.User
+		if err := db.First(&user, "id = ?", claims.ID).Error; err != nil {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+		if user.TokenVersion != claims.TokenVersion {
+			c.AbortWithStatusJSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+
+		// 将数据库中的权威用户信息存入 Gin Context，供后续处理器使用
+		c.Set(ContextUserIDKey, user.ID)
+		c.Set(ContextUsernameKey, user.Username)
+		c.Set(ContextRoleKey, user.Role)
 
 		// 调用后续处理器
 		c.Next()
 	}
+}
+
+// OptionalAuth 可选认证中间件
+// 解析请求头或 cookie 中的令牌，验证通过后写入 Context；未携带或无效时不拦截
+// 用于静态文件接口：默认匿名放行，开启 FILES_REQUIRE_AUTH 后强制校验
+func OptionalAuth(cfg config.Config) gin.HandlerFunc {
+	return func(c *gin.Context) {
+		tokenString := strings.TrimPrefix(c.GetHeader("Authorization"), "Bearer ")
+		if tokenString == "" {
+			if v, err := c.Cookie("token"); err == nil && v != "" {
+				tokenString = v
+			}
+		}
+		if tokenString == "" {
+			c.Next()
+			return
+		}
+		claims, err := auth.ParseToken(tokenString, cfg.JWTSecret)
+		if err != nil {
+			c.Next()
+			return
+		}
+		db := dbstate.DB()
+		if db == nil {
+			c.Next()
+			return
+		}
+		var user models.User
+		if err := db.First(&user, "id = ?", claims.ID).Error; err != nil || user.TokenVersion != claims.TokenVersion {
+			c.Next()
+			return
+		}
+		c.Set(ContextUserIDKey, user.ID)
+		c.Set(ContextRoleKey, user.Role)
+		c.Next()
+	}
+}
+
+// CtxUser 从 Context 中提取已认证用户（未认证时返回零值与 false）
+func CtxUser(c *gin.Context) (userID uint32, role string, ok bool) {
+	idAny, _ := c.Get(ContextUserIDKey)
+	roleAny, _ := c.Get(ContextRoleKey)
+	userID, ok = idAny.(uint32)
+	if !ok || userID == 0 {
+		return 0, "", false
+	}
+	role, _ = roleAny.(string)
+	return userID, role, true
+}
+
+// CtxRole 返回当前用户角色（未认证时为空串）
+func CtxRole(c *gin.Context) string {
+	roleAny, _ := c.Get(ContextRoleKey)
+	role, _ := roleAny.(string)
+	return role
+}
+
+// VisibleImageSubquery 返回当前用户可见图片的过滤条件
+// 管理员可见全部；普通用户可见自己上传的或自己相册内的图片
+func VisibleImageSubquery(db *gorm.DB, userID uint32, role string) *gorm.DB {
+	if role == "admin" {
+		return db
+	}
+	return db.Where(
+		"uploaded_by = ? OR album_id IN (SELECT id FROM hmimg_albums WHERE created_by = ?)",
+		userID, userID,
+	)
 }
 
 // RequireAdmin 管理员权限中间件

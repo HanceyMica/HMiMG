@@ -51,7 +51,7 @@
               >
                 <v-img
                   v-if="a.cover_image"
-                  :src="getImageUrl(a.cover_image)"
+                  :src="getThumbUrl(a.cover_image)"
                   height="180"
                   cover
                   class="bg-grey-lighten-2"
@@ -94,7 +94,7 @@
                 flat
               >
                 <v-img
-                  :src="getImageUrl(img.path)"
+                  :src="getThumbUrl(img.path)"
                   cover
                   height="180"
                   class="bg-grey-lighten-2"
@@ -145,7 +145,7 @@
 <script setup>
 import { ref, reactive, computed, watch, onMounted, onBeforeUnmount } from 'vue'
 import { useI18n } from 'vue-i18n'
-import api, { buildUploadedFileUrl } from '@/lib/api'
+import api, { buildThumbUrl } from '@/lib/api'
 
 const { t } = useI18n()
 
@@ -203,9 +203,8 @@ const fetchData = async () => {
 
 watch(page, fetchImages)
 
-const getImageUrl = (path) => {
-  return buildUploadedFileUrl(path)
-}
+// 列表使用缩略图，避免为每张图片加载十几 MB 的原图
+const getThumbUrl = (path) => buildThumbUrl(path)
 
 const handleImagesUploaded = () => {
   fetchData()

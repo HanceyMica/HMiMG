@@ -2,7 +2,9 @@ import { defineStore } from 'pinia'
 import Cookies from 'js-cookie'
 
 const cookieOptions = () => ({
-  expires: 7,
+  // JWT 有效期为 24 小时，Cookie 过期不得超过令牌有效期，
+  // 否则会出现"界面显示已登录但请求全部 401"的假登录状态
+  expires: 1,
   sameSite: 'lax',
   secure: window.location.protocol === 'https:',
 })

@@ -102,8 +102,8 @@ const isDark = computed(() => theme.global.current.value.dark)
 
 /**
  * 根据主题返回对应的 Logo 图片路径
- * - 深色模式：使用 slogan_dark.png
- * - 浅色模式：使用 slogan_light.png
+ * - 深色模式：使用 slogan_dark.jpg
+ * - 浅色模式：使用 slogan_light.jpg
  */
-const logoSrc = computed(() => isDark.value ? '/images/slogan_dark.png' : '/images/slogan_light.png')
+const logoSrc = computed(() => isDark.value ? '/images/slogan_dark.jpg' : '/images/slogan_light.jpg')
 </script>

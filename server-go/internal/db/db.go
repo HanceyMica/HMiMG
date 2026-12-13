@@ -3,56 +3,109 @@ package db
 import (
 	"context"
 	"fmt"
+	"net"
+	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
 	"hmimg-server-go/internal/config"
 
+	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
 	"gorm.io/gorm"
 	"gorm.io/gorm/logger"
 )
 
+// 连接超时与连接池参数
+const (
+	connectTimeout = 5 * time.Second
+	maxOpenConns   = 100
+	maxIdleConns   = 10
+	connMaxLife    = 30 * time.Minute
+	connMaxIdle    = 5 * time.Minute
+)
+
 // Open 根据配置创建并返回 GORM 数据库连接实例
 // 支持 MySQL 和 PostgreSQL 两种数据库驱动
 //
-// 参数：
-//   - cfg: 应用配置对象，包含数据库连接信息
-//
-// 返回值：
-//   - *gorm.DB: 数据库连接实例
-//   - error: 连接失败时的错误信息
+// 连接串不手工拼接：用户名、密码中含 @ : / ? 等字符时，手工拼接会产生无法解析的连接串
 func Open(cfg config.Config) (*gorm.DB, error) {
-	// 将驱动名称转为小写以支持多种输入格式
 	driver := strings.ToLower(cfg.DBDriver)
+	gormCfg := &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)}
 
+	var (
+		gdb *gorm.DB
+		err error
+	)
 	switch driver {
 	case "mysql", "mysql2":
-		// 构建 MySQL DSN（Data Source Name）
-		// 格式：用户名:密码@tcp(主机:端口)/数据库名?参数
-		// 参数说明：
-		//   - parseTime=true：将日期类字符串自动解析为 time.Time
-		//   - charset=utf8mb4：使用 UTF-8 编码，支持 Emoji 等特殊字符
-		//   - loc=Local：使用本地时区
-		dsn := fmt.Sprintf("%s:%s@tcp(%s:%d)/%s?parseTime=true&charset=utf8mb4&loc=Local&timeout=5s&readTimeout=5s&writeTimeout=5s",
-			cfg.DBUser, cfg.DBPass, cfg.DBHost, cfg.DBPort, cfg.DBName,
-		)
-		// Logger 设置为 Warn 模式，减少日志输出量
-		return gorm.Open(mysql.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)})
-
+		gdb, err = gorm.Open(mysql.Open(mysqlDSN(cfg)), gormCfg)
 	case "pg", "postgres", "postgresql":
-		// 构建 PostgreSQL DSN
-		// 格式：host=主机 user=用户名 password=密码 dbname=数据库名 port=端口 sslmode=禁用
-		dsn := fmt.Sprintf("host=%s user=%s password=%s dbname=%s port=%d sslmode=disable connect_timeout=5 TimeZone=UTC",
-			cfg.DBHost, cfg.DBUser, cfg.DBPass, cfg.DBName, cfg.DBPort,
-		)
-		return gorm.Open(postgres.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)})
-
+		gdb, err = gorm.Open(postgres.Open(postgresDSN(cfg)), gormCfg)
 	default:
-		// 不支持的数据库驱动
 		return nil, fmt.Errorf("unsupported DB_DRIVER: %s", cfg.DBDriver)
 	}
+	if err != nil {
+		return nil, err
+	}
+	configurePool(gdb)
+	return gdb, nil
+}
+
+// mysqlDSN 使用驱动提供的配置对象生成连接串
+//
+// parseTime=true 将日期解析为 time.Time；charset=utf8mb4 支持 Emoji 等字符；
+// loc=Local 使用本地时区；读写各设 5 秒超时，避免请求无限等待
+func mysqlDSN(cfg config.Config) string {
+	mc := mysqlDriver.NewConfig()
+	mc.User = cfg.DBUser
+	mc.Passwd = cfg.DBPass
+	mc.Net = "tcp"
+	mc.Addr = net.JoinHostPort(cfg.DBHost, strconv.Itoa(cfg.DBPort))
+	mc.DBName = cfg.DBName
+	mc.ParseTime = true
+	mc.Loc = time.Local
+	mc.Params = map[string]string{"charset": "utf8mb4"}
+	mc.Timeout = connectTimeout
+	mc.ReadTimeout = connectTimeout
+	mc.WriteTimeout = connectTimeout
+	return mc.FormatDSN()
+}
+
+// postgresDSN 生成 URL 形式的连接串，用户名、密码等经 URL 编码
+//
+// sslmode 取自 DB_SSLMODE（默认 disable）；托管数据库通常要求 require 或 verify-full
+func postgresDSN(cfg config.Config) string {
+	sslMode := strings.TrimSpace(cfg.DBSSLMode)
+	if sslMode == "" {
+		sslMode = "disable"
+	}
+	u := url.URL{
+		Scheme: "postgres",
+		User:   url.UserPassword(cfg.DBUser, cfg.DBPass),
+		Host:   net.JoinHostPort(cfg.DBHost, strconv.Itoa(cfg.DBPort)),
+		Path:   cfg.DBName,
+	}
+	q := u.Query()
+	q.Set("sslmode", sslMode)
+	q.Set("connect_timeout", strconv.Itoa(int(connectTimeout/time.Second)))
+	q.Set("TimeZone", "UTC")
+	u.RawQuery = q.Encode()
+	return u.String()
+}
+
+// configurePool 设置连接池上限与连接回收时间
+func configurePool(gdb *gorm.DB) {
+	sqlDB, err := gdb.DB()
+	if err != nil {
+		return
+	}
+	sqlDB.SetMaxOpenConns(maxOpenConns)
+	sqlDB.SetMaxIdleConns(maxIdleConns)
+	sqlDB.SetConnMaxLifetime(connMaxLife)
+	sqlDB.SetConnMaxIdleTime(connMaxIdle)
 }
 
 // Ping 显式测试数据库连通性，带超时控制

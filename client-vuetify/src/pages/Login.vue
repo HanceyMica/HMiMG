@@ -144,12 +144,12 @@
 }
 
 .v-theme--light .login-bg {
-  background-image: url('/images/slogan_light.png') !important;
+  background-image: url('/images/slogan_light.jpg') !important;
   background-color: #f0f2f5 !important;
 }
 
 .v-theme--dark .login-bg {
-  background-image: url('/images/slogan_dark.png') !important;
+  background-image: url('/images/slogan_dark.jpg') !important;
   background-color: #000000 !important;
 }
 

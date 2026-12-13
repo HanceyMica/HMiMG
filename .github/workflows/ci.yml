@@ -1,0 +1,78 @@
+name: CI
+
+on:
+  push:
+    branches: [master, monolith]
+  pull_request:
+    branches: [master, monolith]
+
+jobs:
+  backend:
+    name: Backend (Go)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: server-go
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: server-go/go.mod
+          cache-dependency-path: server-go/go.sum
+
+      - name: Check formatting
+        run: test -z "$(gofmt -l .)" || (gofmt -l . && exit 1)
+
+      - name: Vet
+        run: go vet ./...
+
+      - name: Build
+        run: go build ./...
+
+      - name: Test
+        run: go test ./... -race -count=1
+
+      - name: Vulnerability scan
+        run: go run golang.org/x/vuln/cmd/govulncheck@latest ./...
+
+  frontend:
+    name: Frontend (Vite)
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: client-vuetify
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: client-vuetify/package-lock.json
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Build
+        run: npm run build
+
+  docker:
+    name: Docker image (single service)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      # 构建上下文是仓库根目录；只验证镜像能否成功构建，不推送
+      - name: Build image
+        run: docker build -f server-go/Dockerfile -t hmimg:ci .
+
+      - name: Container starts
+        run: |
+          docker run -d --name hmimg-ci -e JWT_SECRET=ci-secret-at-least-32-bytes!! hmimg:ci
+          for i in $(seq 1 30); do
+            if docker exec hmimg-ci wget -q -O /dev/null http://127.0.0.1:9108/; then break; fi
+            sleep 1
+          done
+          docker exec hmimg-ci wget -q -O - http://127.0.0.1:9108/ | grep -qi '<div id="app">'
+          docker logs hmimg-ci

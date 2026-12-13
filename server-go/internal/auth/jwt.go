@@ -15,6 +15,7 @@ type Claims struct {
 	ID                   uint32 `json:"id"`       // 用户ID
 	Username             string `json:"username"` // 用户名
 	Role                 string `json:"role"`     // 用户角色：admin 或 user
+	TokenVersion         uint32 `json:"tv"`       // 令牌版本号：与用户表比对，改密/改角色后旧令牌失效
 	jwt.RegisteredClaims        // JWT 标准声明（过期时间、签发时间等）
 }
 
@@ -30,9 +31,10 @@ type Claims struct {
 //   - error: 生成失败时的错误信息
 func SignToken(user models.User, secret string) (string, error) {
 	claims := Claims{
-		ID:       user.ID,
-		Username: user.Username,
-		Role:     user.Role,
+		ID:           user.ID,
+		Username:     user.Username,
+		Role:         user.Role,
+		TokenVersion: user.TokenVersion,
 		RegisteredClaims: jwt.RegisteredClaims{
 			// 设置令牌过期时间为当前时间 + 24 小时
 			ExpiresAt: jwt.NewNumericDate(time.Now().Add(24 * time.Hour)),
@@ -55,10 +57,11 @@ func SignToken(user models.User, secret string) (string, error) {
 //   - error: 解析或验证失败时的错误信息
 func ParseToken(tokenString, secret string) (Claims, error) {
 	// 解析令牌，验证签名和过期时间
+	// WithValidMethods 显式限定仅接受 HS256，防止算法混淆攻击
+	// （如攻击者伪造 alg 为 HS384/none 的令牌绕过校验）
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		// 验证签名算法是否为 HS256
 		return []byte(secret), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	if err != nil {
 		return Claims{}, err
 	}

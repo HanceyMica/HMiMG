@@ -1,9 +1,20 @@
 <template>
   <div v-if="album">
-    <div class="d-flex align-center mb-4">
+    <div class="d-flex align-center mb-4 flex-wrap">
       <v-btn icon="mdi-arrow-left" variant="text" @click="$router.back()"></v-btn>
       <h1 class="ml-2">{{ album.name }}</h1>
-      <v-btn v-if="isAdmin" icon="mdi-cog" variant="text" class="ml-2" @click="showEditDialog = true"></v-btn>
+      <!-- 相册创建者与管理员可以编辑、删除 -->
+      <template v-if="canManage">
+        <v-btn icon="mdi-cog" variant="text" class="ml-2" @click="openEdit"></v-btn>
+        <v-btn
+          icon="mdi-delete-outline"
+          color="error"
+          variant="text"
+          class="ml-1"
+          :title="$t('manage.deleteAlbum')"
+          @click="handleDelete"
+        ></v-btn>
+      </template>
     </div>
     <p class="mb-6 text-body-1">{{ album.description }}</p>
 
@@ -14,9 +25,9 @@
           {{ $t('common.edit') }} {{ $t('admin.album') }}
         </v-card-title>
         <v-card-text class="pa-6">
-          <v-text-field v-model="editForm.name" :label="$t('admin.name')" variant="outlined" density="comfortable" class="mb-4"></v-text-field>
+          <v-text-field v-model="editForm.name" :label="$t('admin.name')" variant="outlined" density="comfortable" class="mb-4" @keyup.enter="handleUpdate"></v-text-field>
           <v-textarea v-model="editForm.description" :label="$t('admin.description')" variant="outlined" rows="3" class="mb-4"></v-textarea>
-          <v-btn color="primary" block size="large" :loading="saving" @click="handleUpdate">
+          <v-btn color="primary" block size="large" :loading="saving" :disabled="!editForm.name.trim()" @click="handleUpdate">
             {{ $t('image.update') }}
           </v-btn>
         </v-card-text>
@@ -33,15 +44,33 @@
         lg="3"
       >
         <v-card :to="`/image/${img.id}`">
+          <!-- 列表使用缩略图，避免为每张图片加载十几 MB 的原图 -->
           <v-img
-            :src="getImageUrl(img.path)"
+            :src="getThumbUrl(img.path)"
             cover
             height="200"
-          ></v-img>
-          <v-card-subtitle class="pt-2">{{ img.original_name }}</v-card-subtitle>
+            class="bg-grey-lighten-2"
+          >
+            <template v-slot:placeholder>
+              <div class="d-flex fill-height align-center justify-center">
+                <v-progress-circular indeterminate color="grey-lighten-1" size="24" width="2"></v-progress-circular>
+              </div>
+            </template>
+          </v-img>
+          <v-card-subtitle class="pt-2 text-truncate">{{ img.original_name }}</v-card-subtitle>
         </v-card>
       </v-col>
     </v-row>
+
+    <!-- 分页：服务端单次最多返回 200 张，图片更多的相册需要翻页才能看全 -->
+    <div v-if="totalPages > 1" class="d-flex justify-center mt-6">
+      <v-pagination
+        v-model="page"
+        :length="totalPages"
+        :total-visible="7"
+        rounded="circle"
+      ></v-pagination>
+    </div>
 
     <!-- Global Snackbar for Notifications -->
     <v-snackbar
@@ -64,20 +93,31 @@
 
 <script setup>
 import { ref, reactive, onMounted, onBeforeUnmount, computed, watch } from 'vue'
-import { useRoute } from 'vue-router'
+import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/store/user'
 import { useI18n } from 'vue-i18n'
-import api, { buildUploadedFileUrl } from '@/lib/api'
+import api, { buildThumbUrl } from '@/lib/api'
 
 const route = useRoute()
+const router = useRouter()
 const userStore = useUserStore()
 const { t } = useI18n()
-const isAdmin = computed(() => userStore.user?.role === 'admin')
 
 const album = ref(null)
 const images = ref([])
+const page = ref(1)
+const total = ref(0)
+// 每页 48 张（4 列 × 12 行）
+const pageSize = 48
+const totalPages = computed(() => Math.max(1, Math.ceil(total.value / pageSize)))
+
 const showEditDialog = ref(false)
 const saving = ref(false)
+
+const isAdmin = computed(() => userStore.user?.role === 'admin')
+const canManage = computed(() => (
+  !!album.value && (isAdmin.value || Number(album.value.created_by) === Number(userStore.user?.id))
+))
 
 const snackbar = reactive({
   show: false,
@@ -98,29 +138,44 @@ const editForm = reactive({
   description: ''
 })
 
-const fetchData = async () => {
+const fetchAlbum = async () => {
   try {
-    const id = route.params.id
-    const [albRes, imgRes] = await Promise.all([
-      api.get(`/albums/${id}`),
-      api.get(`/images?albumId=${id}&pageSize=200`)
-    ])
-    album.value = albRes.data
-    editForm.name = albRes.data.name
-    editForm.description = albRes.data.description
-    images.value = Array.isArray(imgRes.data) ? imgRes.data : (imgRes.data.items || [])
+    const res = await api.get(`/albums/${route.params.id}`)
+    album.value = res.data
   } catch (e) {
     showNotify(e.response?.data?.error || t('common.loadFailed'), 'error')
   }
 }
 
+const fetchImages = async () => {
+  try {
+    const res = await api.get(`/images?albumId=${route.params.id}&pageSize=${pageSize}&page=${page.value}`)
+    const data = Array.isArray(res.data) ? { items: res.data, total: res.data.length } : res.data
+    images.value = data.items || []
+    total.value = data.total || 0
+  } catch (e) {
+    showNotify(e.response?.data?.error || t('common.loadFailed'), 'error')
+  }
+}
+
+const openEdit = () => {
+  editForm.name = album.value?.name || ''
+  editForm.description = album.value?.description || ''
+  showEditDialog.value = true
+}
+
 const handleUpdate = async () => {
+  const name = editForm.name.trim()
+  if (!name) {
+    showNotify(t('image.nameRequired'), 'error')
+    return
+  }
   saving.value = true
   try {
-    await api.put(`/albums/${route.params.id}`, editForm)
+    await api.put(`/albums/${route.params.id}`, { name, description: editForm.description })
     showEditDialog.value = false
     showNotify(t('image.updateSuccess'))
-    fetchData()
+    fetchAlbum()
   } catch (e) {
     showNotify(e.response?.data?.error || t('image.updateFailed'), 'error')
   } finally {
@@ -128,23 +183,39 @@ const handleUpdate = async () => {
   }
 }
 
-const getImageUrl = (path) => {
-  return buildUploadedFileUrl(path)
+const handleDelete = async () => {
+  if (!confirm(t('manage.confirmDeleteAlbum'))) return
+  try {
+    await api.delete(`/albums/${route.params.id}`)
+    showNotify(t('manage.albumDeleted'))
+    router.push('/library')
+  } catch (e) {
+    showNotify(e.response?.data?.error || t('manage.albumDeleteFailed'), 'error')
+  }
 }
+
+const getThumbUrl = (path) => buildThumbUrl(path)
 
 const handleImagesUploaded = (event) => {
   const uploadedAlbumId = String(event.detail?.albumId || '')
   if (uploadedAlbumId && uploadedAlbumId === String(route.params.id)) {
-    fetchData()
+    page.value = 1
+    fetchImages()
   }
 }
 
 onMounted(() => {
-  fetchData()
+  fetchAlbum()
+  fetchImages()
   window.addEventListener('hmimg:images-uploaded', handleImagesUploaded)
 })
 onBeforeUnmount(() => {
   window.removeEventListener('hmimg:images-uploaded', handleImagesUploaded)
 })
-watch(() => route.params.id, fetchData)
+watch(page, fetchImages)
+watch(() => route.params.id, () => {
+  page.value = 1
+  fetchAlbum()
+  fetchImages()
+})
 </script>

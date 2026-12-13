@@ -6,14 +6,15 @@ import "time"
 // 用户模型 - 对应数据库表 hmimg_users
 // ============================================================
 type User struct {
-	ID        uint32    `gorm:"primaryKey"`                    // 用户唯一标识，主键自增
-	Username  string    `gorm:"size:255;uniqueIndex;not null"` // 用户名，唯一索引，不允许为空
-	Password  string    `gorm:"size:255;not null"`             // 密码（bcrypt 加密后的哈希值），不允许为空
-	Email     string    `gorm:"size:255;not null"`             // 邮箱，不允许为空
-	Phone     string    `gorm:"size:64;not null"`              // 手机号，不允许为空，最大64字符
-	Role      string    `gorm:"size:32;not null;default:user"` // 角色：admin（管理员）或 user（普通用户），默认为 user
-	CreatedAt time.Time `gorm:"autoCreateTime"`                // 创建时间，GORM 自动填充
-	UpdatedAt time.Time `gorm:"autoUpdateTime"`                // 更新时间，GORM 自动填充
+	ID           uint32    `gorm:"primaryKey"`                    // 用户唯一标识，主键自增
+	Username     string    `gorm:"size:255;uniqueIndex;not null"` // 用户名，唯一索引，不允许为空
+	Password     string    `gorm:"size:255;not null"`             // 密码（bcrypt 加密后的哈希值），不允许为空
+	Email        string    `gorm:"size:255;not null"`             // 邮箱，不允许为空
+	Phone        string    `gorm:"size:64;not null"`              // 手机号，不允许为空，最大64字符
+	Role         string    `gorm:"size:32;not null;default:user"` // 角色：admin（管理员）或 user（普通用户），默认为 user
+	TokenVersion uint32    `gorm:"not null;default:0"`            // 令牌版本号：改密/改角色时递增，使已签发令牌全部失效
+	CreatedAt    time.Time `gorm:"autoCreateTime"`                // 创建时间，GORM 自动填充
+	UpdatedAt    time.Time `gorm:"autoUpdateTime"`                // 更新时间，GORM 自动填充
 
 	// GORM 关联定义
 	Albums      []Album      `gorm:"foreignKey:CreatedBy"`  // 用户创建的所有相册

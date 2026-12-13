@@ -160,25 +160,16 @@ const router = useRouter()
 const { t } = useI18n()
 const userStore = useUserStore()
 const image = ref(null)
-const imageList = ref([])
 const savingName = ref(false)
 const linkDialog = ref(false)
 const linkType = ref('direct')
 const copied = ref(false)
 
-const currentImageIndex = computed(() => imageList.value.findIndex(item => String(item.id) === String(route.params.id)))
-const previousImage = computed(() => {
-  if (currentImageIndex.value <= 0) return null
-  return imageList.value[currentImageIndex.value - 1] || null
-})
-const nextImage = computed(() => {
-  if (currentImageIndex.value < 0 || currentImageIndex.value >= imageList.value.length - 1) return null
-  return imageList.value[currentImageIndex.value + 1] || null
-})
-const canEditName = computed(() => {
-  if (!image.value || !userStore.user) return false
-  return userStore.user.role === 'admin' || Number(image.value.uploaded_by) === Number(userStore.user.id)
-})
+// 相邻图片由服务端按相册计算：相册图片超过单页上限时，仅靠列表无法确定上一张/下一张
+const previousImage = computed(() => (image.value?.prev_id != null ? { id: image.value.prev_id } : null))
+const nextImage = computed(() => (image.value?.next_id != null ? { id: image.value.next_id } : null))
+// 能否修改/删除由服务端判定（管理员、上传者或相册创建者）
+const canEditName = computed(() => !!image.value?.can_edit)
 
 const snackbar = reactive({
   show: false,
@@ -203,8 +194,6 @@ const fetchData = async () => {
     const res = await api.get(`/images/${route.params.id}`)
     image.value = res.data
     renameForm.originalName = res.data.original_name || ''
-    const listRes = await api.get(`/images?albumId=${res.data.album_id}&pageSize=200`)
-    imageList.value = Array.isArray(listRes.data) ? listRes.data : (listRes.data.items || [])
   } catch (e) {
     showNotify(e.response?.data?.error || t('common.loadFailed'), 'error')
   }
@@ -287,16 +276,14 @@ const handleRename = async () => {
     const res = await api.put(`/images/${route.params.id}`, {
       original_name: renameForm.originalName.trim()
     })
+    // 更新接口只返回图片本身的信息，保留页面上的相册名与相邻图片信息
     image.value = {
       ...image.value,
       ...res.data,
-      album_name: image.value?.album_name
+      album_name: image.value?.album_name,
+      prev_id: image.value?.prev_id,
+      next_id: image.value?.next_id
     }
-    imageList.value = imageList.value.map(item => (
-      String(item.id) === String(route.params.id)
-        ? { ...item, original_name: res.data.original_name }
-        : item
-    ))
     showNotify(t('image.updateSuccess'))
   } catch (e) {
     showNotify(e.response?.data?.error || t('image.updateFailed'), 'error')

@@ -1,0 +1,9 @@
+.env
+.env.local
+.git
+.gitignore
+uploads/
+*.exe
+*.log
+*.zip
+README.md

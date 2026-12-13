@@ -280,6 +280,12 @@ func (h InstallHandler) Site(c *gin.Context) {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to record install step"})
 		return
 	}
+	// 先写安装锁文件再置位内存标志：锁文件写入失败时保持未安装状态，
+	// 避免出现"进程内已锁定、重启后因锁文件缺失而重新开放"的不一致
+	if err := bootstrap.CreateInstallLock(h.Cfg); err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to lock installer"})
+		return
+	}
 	dbstate.SetInstalled(true)
 
 	c.JSON(http.StatusOK, gin.H{"message": "Installation completed"})
