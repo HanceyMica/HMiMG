@@ -1,0 +1,25 @@
+# 单服务镜像以仓库根目录为构建上下文（见 docker-compose.yml 与 server-go/Dockerfile）
+# 这里排除的内容不会发送给 Docker，也不会进入镜像
+
+.git
+.github
+.trae
+docs
+
+# 依赖与构建产物
+**/node_modules
+**/dist
+**/.vite
+
+# 本地环境文件与密钥
+**/.env
+**/.env.local
+
+# 上传文件、本地数据与日志
+**/uploads
+**/*.exe
+**/*.log
+**/*.zip
+
+# 设计源文件（体积大，不参与构建）
+client-vuetify/design-assets

@@ -1,41 +1,32 @@
-# 将 HMiMG 打包为 Docker Image（并用 docker compose 运行）
+# HMiMG Docker 部署（单服务）
 
-本项目由两部分组成：
-- `server-go/`：Go 后端 API（默认端口 9108）
-- `client-vuetify/`：Vue 3 + Vuetify 前端（默认端口 9109）
+`monolith` 分支采用**单服务**部署：前端构建产物打包进后端镜像，由后端同源托管。页面和 `/api` 在同一个端口，不需要单独的前端容器或 Web 服务器。
 
-以下步骤会：
-- 构建两个镜像：`hmimg-server` 与 `hmimg-client`
-- 通过 `docker-compose.yml` 一键启动：MySQL + 后端 + 前端
+- 镜像：`hmimg`（前端 + 后端，容器内端口 9108）
+- `docker-compose.yml` 启动两个容器：`db`（MySQL 8.0）和 `hmimg`
+- 访问地址：`http://<主机>:9108`
 
 ---
 
-## 1. 准备 Docker 文件（已提供）
+## 1. 准备环境变量（必须）
 
-仓库中已包含：
-- `server-go/Dockerfile`
-- `client-vuetify/Dockerfile`
-- `docker-compose.yml`
-
----
-
-## 2. 准备后端环境变量（必须）
-
-后端依赖环境变量配置。在项目根目录或 `server-go/` 目录中：
+在**项目根目录**执行：
 
 ```bash
-cp server-go/.env.example server-go/.env
+cp .env.example .env
 ```
 
-编辑 `server-go/.env`，重点修改：
-- `JWT_SECRET`：生产环境必须使用强随机字符串
-- `DB_HOST/USER/PASSWORD/NAME`：数据库连接信息
+编辑 `.env`，填入以下必填项：
 
-在 `docker-compose.yml` 中，后端会使用这些环境变量进行配置。
+- `DB_PASSWORD`：数据库口令
+- `DB_ROOT_PASSWORD`：数据库 root 口令
+- `JWT_SECRET`：登录令牌签名密钥，至少 16 个字符，建议 64 位随机字符串。更换后所有已登录用户需要重新登录
+
+其余选项留空即使用默认值。
 
 ---
 
-## 3. 启动（docker compose）
+## 2. 构建并启动
 
 在项目根目录执行：
 
@@ -43,78 +34,86 @@ cp server-go/.env.example server-go/.env
 docker compose up -d --build
 ```
 
-启动后：
-- 前端：`http://localhost:9109`
-- 后端：`http://localhost:9108`（API 前缀：`/api`）
+首次构建需要编译前端和后端，耗时取决于网络。启动后访问 `http://localhost:9108`。
 
-首次启动后访问前端会自动进入安装向导（前端路由 `/install`，调用后端接口均在 `/api/install/*` 下）：
-1. 环境检查
-2. 数据库配置（compose 已通过环境变量注入数据库连接，向导会自动跳过此步）
-3. 设置管理员账号（自定义用户名/密码，密码至少 8 位）
-4. 站点设置（标题/默认语言/最大用户数/是否开放注册）
+因为数据库连接已通过环境变量注入，安装向导会从"管理员账号"这一步开始：
 
-安装完成后向导自动锁定，需重新登录即可使用。
+1. 设置管理员用户名和密码（密码至少 8 位）
+2. 站点设置（标题 / 默认语言 / 最大用户数 / 是否开放注册）
+
+安装完成后向导自动锁定，重新登录即可使用。
 
 ---
 
-## 4. 配置前端 API 地址（VITE_API_URL）
+## 3. 数据持久化
 
-前端通过 `VITE_API_URL` 指定后端 API 地址。
+`docker-compose.yml` 默认启用两个数据卷：
 
-本仓库提供的 `docker-compose.yml` 默认构建参数为：
-- `http://localhost:9108/api`
+- `hmimg_mysql`：数据库数据
+- `hmimg_uploads`：上传的图片和缩略图（容器内 `/app/uploads`）
 
-如果你部署在服务器上并且使用域名/反向代理，建议改为：
-- `https://你的域名/api`
-
-修改方式：
-1. 打开 `docker-compose.yml`
-2. 找到 `client.build.args.VITE_API_URL`
-3. 修改后重新构建：
-
-```bash
-docker compose up -d --build
-```
+容器重建或升级镜像不会丢失数据。安装锁 `uploads/.installed.lock` 也在上传卷中，升级后不会重新弹出安装向导。
 
 ---
 
-## 5. 数据持久化（强烈建议）
+## 4. 从旧版（前端独立容器）升级
 
-`docker-compose.yml` 已默认启用数据卷：
-- `hmimg_mysql`：MySQL 数据目录持久化
-- `hmimg_uploads`：后端上传目录持久化（容器内 `/app/uploads`）
+旧版的 `docker-compose.yml` 包含 `db`、`server`、`client` 三个容器，前端通过 9109 端口访问。升级步骤：
 
-这意味着即使容器重建：
-- 数据库数据不会丢
-- 已上传图片不会丢
+1. 用新代码构建镜像：
+
+   ```bash
+   docker compose build
+   ```
+
+2. **调整上传目录的属主（只需一次）。** 新镜像以非 root 用户 `app` 运行，而旧容器以 root 写入上传卷，不调整的话新容器会因目录不可写而启动失败：
+
+   ```bash
+   docker compose run --rm --no-deps --user root --entrypoint sh hmimg -c "chown -R app:app /app/uploads"
+   ```
+
+3. 启动并移除不再使用的旧容器：
+
+   ```bash
+   docker compose up -d --remove-obsolete
+   ```
+
+升级后请通过 **9108** 端口访问；9109 端口不再使用。原有的 `hmimg_mysql` 和 `hmimg_uploads` 数据卷继续沿用，数据不变。
 
 ---
 
-## 6. 常见问题
+## 5. 常见问题
 
-### 6.1 前端打不开 / 前端请求 API 失败
-- 检查 `VITE_API_URL` 是否正确
-- 检查 `server` 容器是否正常启动：`docker compose ps`
-- 检查后端日志：`docker compose logs -f server`
+### 5.1 容器启动后立即退出，日志显示 `Upload directory is not writable`
 
-### 6.2 注册按钮显示/隐藏不符合预期
-登录页会请求：
-- `GET /api/settings/public`
-返回字段 `allow_registration` 会控制是否显示注册入口。
+上传卷的属主不是容器内的运行用户。执行第 4 节第 2 步的命令调整属主后重新启动。
 
-### 6.3 上传失败
-当前后端限制：
+### 5.2 页面能打开，但登录或加载图片失败
+
+- 查看日志：`docker compose logs -f hmimg`
+- 确认访问的是 9108 端口。前端按同源方式请求 `/api`，不需要另行配置接口地址
+- 如果前面有反向代理，确认 `/` 和 `/api` 都转发到了同一个端口
+
+### 5.3 上传失败
+
+后端默认限制：
+
 - 单次最多 20 个文件
-- 仅允许 `jpeg/png/gif/webp`
-同时检查上传目录卷是否可写。
+- 仅允许 JPEG、PNG、GIF、WebP，且按文件内容校验，改扩展名无效
+- 单次请求体最大 200MB（`MAX_UPLOAD_BYTES`）
+
+通过反向代理上传大文件时，代理的请求体上限不能低于该值。
+
+### 5.4 注册入口不显示
+
+登录页根据 `GET /api/settings/public` 返回的 `allow_registration` 决定是否显示注册入口，可在后台的站点设置中修改。
 
 ---
 
-## 7. 生产部署建议（可选）
+## 6. 生产部署建议
 
-生产环境推荐：
-- 使用反向代理（Nginx/Caddy/Traefik）统一暴露一个域名
-- `/` 代理到前端（9109）
-- `/api` 代理到后端（9108）
+- 使用 Nginx、Caddy 等反向代理对外提供一个域名，将全部请求转发到 `9108` 这一个端口
 - 开启 HTTPS
-- 设置强 `JWT_SECRET`
+- 服务端位于反向代理之后时，在 `.env` 中设置 `TRUST_PROXY=true`，否则限流会把所有请求识别为同一个来源
+- 设置强随机 `JWT_SECRET`、`DB_PASSWORD`、`DB_ROOT_PASSWORD`
+- 不需要对外访问时，不要把 9108 端口直接暴露到公网

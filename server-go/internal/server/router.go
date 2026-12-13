@@ -3,6 +3,7 @@ package server
 import (
 	"net/http"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"time"
@@ -172,6 +173,8 @@ func serveStatic(c *gin.Context, dir, urlPath string) bool {
 	}
 
 	if info, err := os.Stat(full); err == nil && !info.IsDir() {
+		// 缓存判断按 URL 路径进行：filepath.Clean 在 Windows 上会输出反斜杠，不能用来比对 URL
+		setStaticCacheHeaders(c, path.Clean("/"+urlPath))
 		c.File(full)
 		return true
 	}
@@ -180,8 +183,22 @@ func serveStatic(c *gin.Context, dir, urlPath string) bool {
 	if _, err := os.Stat(index); err != nil {
 		return false
 	}
+	// 入口页不能缓存，否则发版后浏览器会继续引用旧的资源文件
+	c.Header("Cache-Control", "no-cache")
 	c.File(index)
 	return true
+}
+
+// setStaticCacheHeaders 设置前端静态文件的缓存策略：
+// Vite 构建产物 assets/ 下的文件名带内容哈希，可以长期缓存；其余文件按默认行为处理
+func setStaticCacheHeaders(c *gin.Context, urlPath string) {
+	if strings.HasPrefix(urlPath, "/assets/") {
+		c.Header("Cache-Control", "public, max-age=31536000, immutable")
+		return
+	}
+	if strings.HasSuffix(urlPath, "/index.html") {
+		c.Header("Cache-Control", "no-cache")
+	}
 }
 
 // requireInstalled 未安装时拦截全部业务接口

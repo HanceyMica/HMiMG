@@ -1,7 +1,7 @@
 # HMiMG - Private Image Hosting
 
 <div align="center">
-  <img src="client-vuetify/public/images/slogan_light.png" alt="HMiMG Logo" width="500" />
+  <img src="client-vuetify/public/images/slogan_light.jpg" alt="HMiMG Logo" width="500" />
   <br/>
   <p>A modern, responsive, and private image management gallery.</p>
   <a href="https://github.com/HanceyMica/HMiMG/blob/master/README_zh.md">中文文档</a>
@@ -34,7 +34,7 @@
 HMiMG uses a web installer instead of any default credentials or SQL imports:
 
 1. Create an empty database first (e.g. `hmimg_db`) in your MySQL/PostgreSQL server — the wizard creates all tables, but **not** the database itself.
-2. Start the backend and frontend (see the deployment sections below). Database connection may be left unconfigured in `.env` — the installer collects it.
+2. Start HMiMG (see the deployment sections below). Database connection may be left unconfigured in `.env` — the installer collects it.
 3. Open the site; you will be redirected to `/install` automatically. The installer UI lives at frontend route `/install`, and it calls backend endpoints under `/api/install/*` (e.g. `GET /api/install/status`).
 4. Follow the wizard: environment check → database (test connection, create tables; skipped if already configured via env) → custom admin account (password >= 8 chars) → site settings (title, language, max users, registration).
 5. The installer locks itself after completion. Existing deployments (with users already in the DB) are detected and locked automatically on upgrade — no re-install needed.
@@ -95,6 +95,7 @@ Create an empty database `hmimg_db` (utf8mb4) on your server before starting the
    ```
 
 ### Frontend (Vuetify)
+The single-service setup in the next section is the recommended deployment on this branch. To host the frontend separately on Nginx or another web server instead:
 1. Build the static files:
    ```bash
    cd client-vuetify
@@ -105,24 +106,27 @@ Create an empty database `hmimg_db` (utf8mb4) on your server before starting the
 
 ## Docker Deployment
 
+The `monolith` branch ships as a single service: the frontend is baked into the backend image and served from the same origin as `/api`, so there is only one port to expose.
+
 ```bash
-docker-compose up -d
+# 1. Prepare the environment file with DB_PASSWORD, DB_ROOT_PASSWORD and JWT_SECRET
+cp .env.example .env
+# 2. Build and start (MySQL + HMiMG)
+docker compose up -d --build
 ```
-- **Client**: `http://localhost:9109`
-- **Server**: `http://localhost:9108`
 
-See the [Docker Deployment Guide](docs/docker_guide.md) for details.
+Open `http://localhost:9108` and follow the installer to create the admin account. The MySQL container provisions `hmimg_db` automatically — no manual database creation needed.
 
-*Note: The MySQL container provisions `hmimg_db` automatically — no manual database creation needed.*
+Upgrading from the older layout (separate frontend container on port 9109) requires fixing the ownership of the uploads volume first; see the [Docker Deployment Guide](docs/docker_guide.md).
 
 ## Single-Service Deployment (Frontend Served by Backend)
 
 On the `monolith` branch the backend can serve the built frontend directly — one process, one port, no separate web server:
 
-1. Build the frontend with `VITE_API_URL=/api` (same-origin):
+1. Build the frontend with the same-origin API path (`Vite` embeds `VITE_API_URL` at build time):
    ```bash
    cd client-vuetify
-   npm run build
+   VITE_API_URL=/api npm run build        # Windows PowerShell: $env:VITE_API_URL="/api"; npm run build
    ```
 2. Run the backend with `FRONTEND_DIR` pointing at the dist folder:
    ```bash

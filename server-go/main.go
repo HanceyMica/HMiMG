@@ -29,7 +29,9 @@ func main() {
 	}
 	// 上传目录不可写时直接终止启动，避免启动成功但所有上传都失败
 	if !bootstrap.UploadDirWritable(cfg) {
-		log.Fatalf("Upload directory is not writable: %s", cfg.UploadDir)
+		log.Fatalf("Upload directory is not writable: %s "+
+			"(if this is an existing Docker volume, run once: "+
+			"docker compose run --rm --no-deps --user root --entrypoint sh hmimg -c \"chown -R app:app /app/uploads\")", cfg.UploadDir)
 	}
 
 	initDatabase(cfg)
