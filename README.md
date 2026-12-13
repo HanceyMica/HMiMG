@@ -61,9 +61,7 @@ Create an empty database `hmimg_db` (utf8mb4) in your MySQL/PostgreSQL server fi
 ### Frontend (Vuetify)
 1. Navigate to `client-vuetify/`.
 2. Copy `.env.example` to `.env`.
-3. Set `VITE_API_URL` based on your deployment:
-   - Use `VITE_API_URL=/api` when frontend and backend share the same domain and `/api` is reverse-proxied to the backend
-   - Use a full URL such as `VITE_API_URL=https://your-domain.com/api` for separate deployments
+3. `VITE_API_URL` is optional: the frontend uses the relative path `/api` by default, and the Vite dev server proxies it to the backend on port 9108. Set it only when the browser must call the backend directly, e.g. `VITE_API_URL=https://your-domain.com/api`.
 4. Note: `client-vuetify/.env` is a local environment file and is ignored by the repository root `.gitignore`; `client-vuetify/.env.example` is the committed template for it.
 5. Run:
    ```bash
@@ -101,7 +99,7 @@ Create an empty database `hmimg_db` (utf8mb4) on your server before starting the
    npm run build
    ```
 2. The generated files in `dist/` should be served by a web server like Nginx or Apache.
-3. If the API address changes on the server, update `client-vuetify/.env` and rebuild first because `VITE_API_URL` is embedded during the build.
+3. Serve the `dist/` folder from the same domain as the API and reverse-proxy `/api` to the backend on port 9108. The frontend uses the relative path `/api` by default, so no API address needs to be configured. If you instead set `VITE_API_URL` in `client-vuetify/.env`, rebuild afterwards because Vite embeds it at build time.
 
 ## Docker Deployment
 
@@ -114,10 +112,10 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-- **Client**: `http://localhost:9109`
-- **Server**: `http://localhost:9108` (API prefix: `/api`)
+- **Client**: `http://localhost:9109` — open this address
+- **Server**: `http://127.0.0.1:9108` (API prefix `/api`). The backend only listens on the server's loopback address; the frontend container forwards `/api` requests to it
 
-The MySQL container provisions `hmimg_db` automatically — no manual database creation needed. When accessing the site through a domain name or a server IP, `VITE_API_URL` must be changed and the frontend rebuilt; upgrading from an older release requires fixing the ownership of the uploads volume first. Both are covered in the [Docker Deployment Guide](docs/docker_guide.md).
+The MySQL container provisions `hmimg_db` automatically — no manual database creation needed. The site works through a domain name or server IP without configuring an API address: only port 9109 needs to be open. Upgrading from an older release requires fixing the ownership of the uploads volume first. See the [Docker Deployment Guide](docs/docker_guide.md).
 
 ## Single-Service Deployment (Frontend Served by Backend, Optional)
 

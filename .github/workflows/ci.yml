@@ -63,22 +63,47 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      # 只验证两个镜像能否成功构建并启动，不推送
+      # 只验证两个镜像能否成功构建并协同运行，不推送
       - name: Build backend image
         run: docker build -t hmimg-server:ci server-go
 
+      # 不传 VITE_API_URL：验证代码默认值 /api 在镜像里的实际表现
       - name: Build frontend image
-        run: docker build --build-arg VITE_API_URL=/api -t hmimg-client:ci client-vuetify
+        run: docker build -t hmimg-client:ci client-vuetify
 
       - name: Frontend nginx config is valid
         run: docker run --rm hmimg-client:ci nginx -t
 
+      # 按 docker-compose.yml 的方式组网：前端容器把 /api 转发给名为 hmimg 的后端容器
       - name: Backend container starts
         run: |
-          docker run -d --name hmimg-ci -e JWT_SECRET=ci-secret-at-least-32-bytes!! hmimg-server:ci
+          docker network create hmimg-ci
+          docker run -d --name hmimg --network hmimg-ci -e JWT_SECRET=ci-secret-at-least-32-bytes!! hmimg-server:ci
           for i in $(seq 1 30); do
-            if docker exec hmimg-ci wget -q -O /dev/null http://127.0.0.1:9108/; then break; fi
+            if docker exec hmimg wget -q -O /dev/null http://127.0.0.1:9108/; then break; fi
             sleep 1
           done
-          docker exec hmimg-ci wget -q -O - http://127.0.0.1:9108/ | grep -q 'HMiMG API Server'
-          docker logs hmimg-ci
+          docker exec hmimg wget -q -O - http://127.0.0.1:9108/ | grep -q 'HMiMG API Server'
+
+      - name: Frontend proxies /api to the backend
+        run: |
+          docker run -d --name hmimg-client-ci --network hmimg-ci -p 127.0.0.1:8080:80 hmimg-client:ci
+          sleep 3
+          # 1. 普通接口经前端容器转发后返回后端的 JSON
+          curl -fsS http://127.0.0.1:8080/api/install/status | grep -q '"installed"'
+          # 2. 带图片扩展名的接口路径不能被当成前端静态文件，必须到达后端（返回 JSON 而不是 HTML）
+          curl -s -o /dev/null -w '%{content_type}\n' http://127.0.0.1:8080/api/files/missing.jpg | grep -q 'application/json'
+          # 3. 页面本身仍由前端容器提供
+          curl -fsS http://127.0.0.1:8080/ | grep -q '<div id="app">'
+          # 4. 前端产物里不能再出现指向本机的接口地址
+          if docker exec hmimg-client-ci sh -c "grep -rq 'localhost:9108' /usr/share/nginx/html/assets"; then
+            echo "::error::frontend bundle still calls localhost:9108 instead of /api"
+            exit 1
+          fi
+          echo "frontend -> backend proxy OK"
+
+      - name: Container logs
+        if: always()
+        run: |
+          docker logs hmimg
+          docker logs hmimg-client-ci

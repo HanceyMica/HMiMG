@@ -61,9 +61,7 @@ HMiMG 使用 Web 安装向导，不再依赖默认账号或 SQL 导入：
 ### 前端 (Vuetify)
 1. 进入 `client-vuetify/` 目录。
 2. 将 `.env.example` 复制为 `.env`。
-3. 根据部署方式修改 `VITE_API_URL`：
-   - 若前后端同域部署，并由反向代理将 `/api` 转发到后端，推荐直接使用 `VITE_API_URL=/api`
-   - 若前后端分离部署，可填写完整地址，如 `VITE_API_URL=https://your-domain.com/api`
+3. `VITE_API_URL` 为可选项：前端默认使用相对地址 `/api`，开发时由 Vite 开发服务器转发到 9108 端口的后端。只有需要让浏览器直连后端时才设置，例如 `VITE_API_URL=https://your-domain.com/api`。
 4. 注意：`client-vuetify/.env` 属于本地环境文件，会被仓库根目录 `.gitignore` 排除，不会提交到 Git；`client-vuetify/.env.example` 用于提供可提交的配置模板。
 5. 运行:
    ```bash
@@ -101,7 +99,7 @@ HMiMG 使用 Web 安装向导，不再依赖默认账号或 SQL 导入：
    npm run build
    ```
 2. 将 `dist/` 目录下生成的静态文件部署到 Nginx 或 Apache 等 Web 服务器上。
-3. 若服务器 API 地址发生变化，请先修改 `client-vuetify/.env` 后重新构建；`Vite` 会在构建时把 `VITE_API_URL` 写入产物。
+3. 将 `dist/` 目录部署在与接口相同的域名下，并把 `/api` 反向代理到 9108 端口的后端。前端默认使用相对地址 `/api`，不需要配置接口地址；如果在 `client-vuetify/.env` 中设置了 `VITE_API_URL`，修改后需要重新构建，因为 `Vite` 会在构建时把它写入产物。
 
 ## Docker 部署
 
@@ -114,10 +112,10 @@ cp .env.example .env
 docker compose up -d --build
 ```
 
-- **前端**：`http://localhost:9109`
-- **后端**：`http://localhost:9108`（接口前缀 `/api`）
+- **前端**：`http://localhost:9109`（访问这个地址）
+- **后端**：`http://127.0.0.1:9108`（接口前缀 `/api`）。后端只监听服务器的本机回环地址，接口请求由前端容器转发过来
 
-MySQL 容器会自动创建 `hmimg_db`，无需手动建库。通过域名或服务器 IP 访问时，需要修改 `VITE_API_URL` 后重新构建；从旧版升级需要先调整上传目录属主。这两点见 [Docker 部署指南](docs/docker_guide.md)。
+MySQL 容器会自动创建 `hmimg_db`，无需手动建库。通过域名或服务器 IP 访问时不需要配置接口地址，对外只需开放 9109 端口；从旧版升级需要先调整上传目录属主。详见 [Docker 部署指南](docs/docker_guide.md)。
 
 ## 单服务部署（前端由后端托管，可选）
 

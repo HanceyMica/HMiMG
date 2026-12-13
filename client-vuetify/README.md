@@ -40,7 +40,7 @@ Generates production build in `dist/`.
 
 ## Configuration
 1. Copy `.env.example` to `.env`.
-2. Edit `.env` and set your backend API URL.
+2. `VITE_API_URL` is optional: the frontend uses the relative path `/api` by default, and the Vite dev server proxies it to the backend. Only set it when the browser must call the backend directly.
 
 Example:
 ```env
@@ -53,6 +53,6 @@ VITE_API_URL=/api
 - When cloning or deploying the project, create `client-vuetify/.env` from `.env.example` instead of editing the example file directly.
 
 ### `VITE_API_URL` Usage
-- Use `VITE_API_URL=/api` when your web server proxies `/api` to the backend on the same domain.
-- Use a full URL such as `VITE_API_URL=https://your-domain.com/api` when the frontend and backend are deployed separately.
+- By default (`VITE_API_URL` unset) the frontend calls `/api` on its own domain; your web server must proxy `/api` to the backend. The Vite dev server does this automatically.
+- Use a full URL such as `VITE_API_URL=https://your-domain.com/api` only when the browser must call a separately deployed backend directly.
 - After changing `VITE_API_URL`, run `npm run build` again because Vite injects it at build time.

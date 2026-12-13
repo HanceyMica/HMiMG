@@ -39,11 +39,16 @@ services:
       - CORS_ORIGINS=${CORS_ORIGINS:-}
       - FILES_REQUIRE_AUTH=${FILES_REQUIRE_AUTH:-false}
       - KEEP_IMAGE_METADATA=${KEEP_IMAGE_METADATA:-false}
-      - TRUST_PROXY=${TRUST_PROXY:-false}
+      # 请求一律经前端容器转发而来，必须读取 X-Forwarded-* 才能拿到访问者的真实 IP，
+      # 否则所有访问者在登录限流那里会被算作同一个 IP
+      - TRUST_PROXY=${TRUST_PROXY:-true}
       - ALLOW_REINSTALL=${ALLOW_REINSTALL:-false}
       - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-209715200}
+    # 只绑定到宿主机的本机回环地址：对外只需访问前端容器的 9109 端口，
+    # 后端的 9108 仅供前端容器转发和本机排错使用。
+    # 若要让浏览器直连后端（VITE_API_URL 填后端完整地址），改回 "9108:9108" 并放行该端口
     ports:
-      - "9108:9108"
+      - "127.0.0.1:9108:9108"
     volumes:
       - hmimg_uploads:/app/uploads
     restart: unless-stopped
@@ -51,9 +56,10 @@ services:
   client:
     build:
       context: ./client-vuetify
-      # 前端在构建时固定接口地址；通过域名或其他地址访问时必须改成实际地址
+      # 前端固定使用相对地址 /api，由本容器转发给后端，换域名或 IP 不需要重新构建。
+      # 一般无需修改；只有让浏览器直连后端时才填后端的完整地址
       args:
-        VITE_API_URL: ${VITE_API_URL:-http://localhost:9108/api}
+        VITE_API_URL: ${VITE_API_URL:-/api}
     depends_on:
       hmimg:
         condition: service_healthy

@@ -1,7 +1,9 @@
 import axios from 'axios'
 import Cookies from 'js-cookie'
 
-const apiBaseUrl = import.meta.env.VITE_API_URL || 'http://localhost:9108/api'
+// 默认使用相对地址 /api：与页面同源，由 Web 服务器转发给后端（开发时由 Vite 代理转发）。
+// 仅当浏览器需要直连独立部署的后端时，才通过 VITE_API_URL 指定完整地址
+const apiBaseUrl = import.meta.env.VITE_API_URL || '/api'
 
 const api = axios.create({
   baseURL: apiBaseUrl,
