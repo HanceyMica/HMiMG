@@ -1123,6 +1123,10 @@ func sanitizeUploadPath(raw string) (string, error) {
 	if trimmed == "" {
 		return "", errors.New("empty path")
 	}
+	// 存储的文件名由服务端生成，不含反斜杠。统一拒绝，避免 Windows 风格路径的判定结果随操作系统变化
+	if strings.Contains(trimmed, "\\") {
+		return "", errors.New("invalid path")
+	}
 
 	cleaned := filepath.Clean(trimmed)
 	if cleaned == "." || cleaned == "" {
