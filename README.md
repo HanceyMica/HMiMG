@@ -95,7 +95,6 @@ Create an empty database `hmimg_db` (utf8mb4) on your server before starting the
    ```
 
 ### Frontend (Vuetify)
-The single-service setup in the next section is the recommended deployment on this branch. To host the frontend separately on Nginx or another web server instead:
 1. Build the static files:
    ```bash
    cd client-vuetify
@@ -106,22 +105,23 @@ The single-service setup in the next section is the recommended deployment on th
 
 ## Docker Deployment
 
-The `monolith` branch ships as a single service: the frontend is baked into the backend image and served from the same origin as `/api`, so there is only one port to expose.
+The `master` branch deploys the frontend and backend separately: the frontend is served by an Nginx container and the backend runs on its own, each on its own port.
 
 ```bash
 # 1. Prepare the environment file with DB_PASSWORD, DB_ROOT_PASSWORD and JWT_SECRET
 cp .env.example .env
-# 2. Build and start (MySQL + HMiMG)
+# 2. Build and start (MySQL + backend + frontend)
 docker compose up -d --build
 ```
 
-Open `http://localhost:9108` and follow the installer to create the admin account. The MySQL container provisions `hmimg_db` automatically — no manual database creation needed.
+- **Client**: `http://localhost:9109`
+- **Server**: `http://localhost:9108` (API prefix: `/api`)
 
-Upgrading from the older layout (separate frontend container on port 9109) requires fixing the ownership of the uploads volume first; see the [Docker Deployment Guide](docs/docker_guide.md).
+The MySQL container provisions `hmimg_db` automatically — no manual database creation needed. When accessing the site through a domain name or a server IP, `VITE_API_URL` must be changed and the frontend rebuilt; upgrading from an older release requires fixing the ownership of the uploads volume first. Both are covered in the [Docker Deployment Guide](docs/docker_guide.md).
 
-## Single-Service Deployment (Frontend Served by Backend)
+## Single-Service Deployment (Frontend Served by Backend, Optional)
 
-On the `monolith` branch the backend can serve the built frontend directly — one process, one port, no separate web server:
+Separate deployment is the default on this branch. If you do not need it, the backend can also serve the built frontend directly — one process, one port, no separate web server:
 
 1. Build the frontend with the same-origin API path (`Vite` embeds `VITE_API_URL` at build time):
    ```bash

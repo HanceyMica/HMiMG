@@ -1,4 +1,4 @@
-# HMiMG 单服务部署：数据库 + 应用（前端由后端同源托管，只需访问一个端口）
+# HMiMG 前后端分离部署：数据库 + 后端 API + 前端（Nginx）
 # 首次使用：复制 .env.example 为 .env 并填入强口令，再执行 docker compose up -d --build
 services:
   db:
@@ -20,10 +20,8 @@ services:
       retries: 10
 
   hmimg:
-    # 构建上下文是仓库根目录：镜像内同时编译前端和后端
     build:
-      context: .
-      dockerfile: server-go/Dockerfile
+      context: ./server-go
     depends_on:
       db:
         condition: service_healthy
@@ -48,6 +46,19 @@ services:
       - "9108:9108"
     volumes:
       - hmimg_uploads:/app/uploads
+    restart: unless-stopped
+
+  client:
+    build:
+      context: ./client-vuetify
+      # 前端在构建时固定接口地址；通过域名或其他地址访问时必须改成实际地址
+      args:
+        VITE_API_URL: ${VITE_API_URL:-http://localhost:9108/api}
+    depends_on:
+      hmimg:
+        condition: service_healthy
+    ports:
+      - "9109:80"
     restart: unless-stopped
 
 volumes:

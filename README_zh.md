@@ -95,7 +95,6 @@ HMiMG 使用 Web 安装向导，不再依赖默认账号或 SQL 导入：
    ```
 
 ### 前端 (Vuetify)
-本分支推荐用下一节的单服务方式部署。如需将前端单独交给 Nginx 等服务器托管：
 1. 构建静态文件:
    ```bash
    cd client-vuetify
@@ -106,44 +105,28 @@ HMiMG 使用 Web 安装向导，不再依赖默认账号或 SQL 导入：
 
 ## Docker 部署
 
-`monolith` 分支为单服务部署：前端打包进后端镜像，页面与 `/api` 同源，只需访问一个端口。
+`master` 分支为前后端分离部署：前端由 Nginx 容器提供，后端单独运行，分别通过两个端口访问。
 
 ```bash
 # 1. 准备环境变量，填入 DB_PASSWORD、DB_ROOT_PASSWORD、JWT_SECRET
 cp .env.example .env
-# 2. 构建并启动（MySQL + HMiMG）
+# 2. 构建并启动（MySQL + 后端 + 前端）
 docker compose up -d --build
 ```
 
-启动后访问 `http://localhost:9108`，按安装向导设置管理员账号即可。MySQL 容器会自动创建 `hmimg_db`，无需手动建库。
+- **前端**：`http://localhost:9109`
+- **后端**：`http://localhost:9108`（接口前缀 `/api`）
 
-从旧版（前端独立容器、9109 端口）升级需要先调整上传目录属主，步骤见 [Docker 部署指南](docs/docker_guide.md)。
+MySQL 容器会自动创建 `hmimg_db`，无需手动建库。通过域名或服务器 IP 访问时，需要修改 `VITE_API_URL` 后重新构建；从旧版升级需要先调整上传目录属主。这两点见 [Docker 部署指南](docs/docker_guide.md)。
 
-## 单服务部署（前端由后端托管）
+## 单服务部署（前端由后端托管，可选）
 
-在 `monolith` 分支上，后端可以直接托管前端构建产物——单进程、单端口，无需额外 Web 服务器：
+本分支默认前后端分离。如果不需要分离，也可以让后端直接托管前端构建产物——单进程、单端口，无需额外的 Web 服务器：
 
 1. 以同源地址 `/api` 构建前端（`Vite` 会在构建时把 `VITE_API_URL` 写入产物）：
    ```bash
    cd client-vuetify
    VITE_API_URL=/api npm run build        # Windows PowerShell: $env:VITE_API_URL="/api"; npm run build
-   ```
-2. 设置 `FRONTEND_DIR` 指向 dist 目录启动后端：
-   ```bash
-   cd server-go
-   FRONTEND_DIR=../client-vuetify/dist go run .
-   # 或在 .env 中写 FRONTEND_DIR=/path/to/dist
-   ```
-3. 打开 `http://your-server:9108`——SPA 和 API 同源。SPA 路由自动回退 `index.html`；未知 `/api/*` 仍返回 JSON 404。生产环境只需打包二进制 + `dist/` 目录（以及 `uploads/`）。
-
-## 单服务部署（前端由后端托管）
-
-在 `monolith` 分支上，后端可以直接托管前端构建产物——单进程、单端口，无需额外 Web 服务器：
-
-1. 以 `VITE_API_URL=/api`（同源）构建前端：
-   ```bash
-   cd client-vuetify
-   bun run build   # 或 npm run build
    ```
 2. 设置 `FRONTEND_DIR` 指向 dist 目录启动后端：
    ```bash

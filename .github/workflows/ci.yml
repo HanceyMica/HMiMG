@@ -58,21 +58,27 @@ jobs:
         run: npm run build
 
   docker:
-    name: Docker image (single service)
+    name: Docker images (backend + frontend)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
 
-      # 构建上下文是仓库根目录；只验证镜像能否成功构建，不推送
-      - name: Build image
-        run: docker build -f server-go/Dockerfile -t hmimg:ci .
+      # 只验证两个镜像能否成功构建并启动，不推送
+      - name: Build backend image
+        run: docker build -t hmimg-server:ci server-go
 
-      - name: Container starts
+      - name: Build frontend image
+        run: docker build --build-arg VITE_API_URL=/api -t hmimg-client:ci client-vuetify
+
+      - name: Frontend nginx config is valid
+        run: docker run --rm hmimg-client:ci nginx -t
+
+      - name: Backend container starts
         run: |
-          docker run -d --name hmimg-ci -e JWT_SECRET=ci-secret-at-least-32-bytes!! hmimg:ci
+          docker run -d --name hmimg-ci -e JWT_SECRET=ci-secret-at-least-32-bytes!! hmimg-server:ci
           for i in $(seq 1 30); do
             if docker exec hmimg-ci wget -q -O /dev/null http://127.0.0.1:9108/; then break; fi
             sleep 1
           done
-          docker exec hmimg-ci wget -q -O - http://127.0.0.1:9108/ | grep -qi '<div id="app">'
+          docker exec hmimg-ci wget -q -O - http://127.0.0.1:9108/ | grep -q 'HMiMG API Server'
           docker logs hmimg-ci
