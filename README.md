@@ -120,7 +120,7 @@ On the `monolith` branch the backend can serve the built frontend directly — o
 1. Build the frontend with `VITE_API_URL=/api` (same-origin):
    ```bash
    cd client-vuetify
-   bun run build   # or npm run build
+   npm run build
    ```
 2. Run the backend with `FRONTEND_DIR` pointing at the dist folder:
    ```bash

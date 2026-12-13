@@ -120,7 +120,7 @@ docker-compose up -d
 1. 以 `VITE_API_URL=/api`（同源）构建前端：
    ```bash
    cd client-vuetify
-   bun run build   # 或 npm run build
+   npm run build
    ```
 2. 设置 `FRONTEND_DIR` 指向 dist 目录启动后端：
    ```bash

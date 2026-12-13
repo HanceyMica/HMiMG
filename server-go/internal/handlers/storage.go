@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"log"
 	"math/rand"
 	"mime/multipart"
 	"net/http"
@@ -49,12 +50,17 @@ func (h StorageHandler) CreateAlbum(c *gin.Context) {
 		return
 	}
 	var existing models.Album
-	if err := h.db().First(&existing, "name = ?", req.Name).Error; err == nil {
+	// 同一创建者内名称唯一（管理员全局唯一），不同用户可使用同名相册
+	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
+	userID, _ := userIDAny.(uint32)
+	dup := h.db().Where("name = ?", req.Name)
+	if role := middleware.CtxRole(c); role != "admin" {
+		dup = dup.Where("created_by = ?", userID)
+	}
+	if err := dup.First(&existing).Error; err == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Album name already exists"})
 		return
 	}
-	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
-	userID, _ := userIDAny.(uint32)
 	album := models.Album{Name: req.Name, Description: req.Description, CreatedBy: &userID}
 	if err := h.db().Create(&album).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create album"})
@@ -133,8 +139,13 @@ func (h StorageHandler) UpdateAlbum(c *gin.Context) {
 		return
 	}
 	if req.Name != "" && req.Name != album.Name {
+		// 同一创建者内查重（排除自身）
 		var existing models.Album
-		if err := h.db().First(&existing, "name = ?", req.Name).Error; err == nil {
+		dup := h.db().Where("name = ? AND id <> ?", req.Name, album.ID)
+		if role != "admin" {
+			dup = dup.Where("created_by = ?", userID)
+		}
+		if err := dup.First(&existing).Error; err == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Album name already exists"})
 			return
 		}
@@ -204,12 +215,17 @@ func (h StorageHandler) CreateCollection(c *gin.Context) {
 		return
 	}
 	var existing models.Collection
-	if err := h.db().First(&existing, "name = ?", req.Name).Error; err == nil {
+	// 同一创建者内名称唯一（管理员全局唯一），不同用户可使用同名收藏集
+	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
+	userID, _ := userIDAny.(uint32)
+	dup := h.db().Where("name = ?", req.Name)
+	if role := middleware.CtxRole(c); role != "admin" {
+		dup = dup.Where("created_by = ?", userID)
+	}
+	if err := dup.First(&existing).Error; err == nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Collection name already exists"})
 		return
 	}
-	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
-	userID, _ := userIDAny.(uint32)
 	col := models.Collection{Name: req.Name, Description: req.Description, CreatedBy: &userID}
 	if err := h.db().Create(&col).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to create collection"})
@@ -265,15 +281,19 @@ func (h StorageHandler) GetCollection(c *gin.Context) {
 
 	children := make([]gin.H, 0)
 	if len(items) > 0 {
-		itemType := items[0].ItemType
-		ids := make([]uint32, 0, len(items))
+		// 分别收集两类子项 ID，混合类型的集合两类都要渲染
+		albumIDs := make([]uint32, 0)
+		colIDs := make([]uint32, 0)
 		for _, it := range items {
-			ids = append(ids, it.ItemID)
+			if it.ItemType == "album" {
+				albumIDs = append(albumIDs, it.ItemID)
+			} else if it.ItemType == "collection" {
+				colIDs = append(colIDs, it.ItemID)
+			}
 		}
-		if itemType == "album" {
+		if len(albumIDs) > 0 {
 			var albums []models.Album
-			// 子相册过滤为当前用户可见的部分，避免越权感知他人相册存在
-			sub := h.db().Where("id IN ?", ids)
+			sub := h.db().Where("id IN ?", albumIDs)
 			if role != "admin" {
 				sub = sub.Where("created_by = ?", userID)
 			}
@@ -283,9 +303,10 @@ func (h StorageHandler) GetCollection(c *gin.Context) {
 				j["type"] = "album"
 				children = append(children, j)
 			}
-		} else if itemType == "collection" {
+		}
+		if len(colIDs) > 0 {
 			var cols2 []models.Collection
-			sub := h.db().Where("id IN ?", ids)
+			sub := h.db().Where("id IN ?", colIDs)
 			if role != "admin" {
 				sub = sub.Where("created_by = ?", userID)
 			}
@@ -337,8 +358,13 @@ func (h StorageHandler) UpdateCollection(c *gin.Context) {
 		return
 	}
 	if req.Name != "" && req.Name != col.Name {
+		// 同一创建者内查重（排除自身）
 		var existing models.Collection
-		if err := h.db().First(&existing, "name = ?", req.Name).Error; err == nil {
+		dup := h.db().Where("name = ? AND id <> ?", req.Name, col.ID)
+		if role != "admin" {
+			dup = dup.Where("created_by = ?", userID)
+		}
+		if err := dup.First(&existing).Error; err == nil {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Collection name already exists"})
 			return
 		}
@@ -424,6 +450,14 @@ func (h StorageHandler) AddToCollection(c *gin.Context) {
 		return
 	}
 
+	// 按名查找时限定为当前用户可见范围，避免同名歧义命中他人条目
+	scopeAlbum := func(q *gorm.DB) *gorm.DB {
+		if role != "admin" {
+			return q.Where("created_by = ?", userID)
+		}
+		return q
+	}
+
 	var itemID uint32
 	if req.ItemType == "album" {
 		var album models.Album
@@ -431,7 +465,7 @@ func (h StorageHandler) AddToCollection(c *gin.Context) {
 		if req.ItemID != 0 {
 			itemErr = h.db().First(&album, "id = ?", req.ItemID).Error
 		} else {
-			itemErr = h.db().First(&album, "name = ?", req.ItemName).Error
+			itemErr = scopeAlbum(h.db().Where("name = ?", req.ItemName)).First(&album).Error
 		}
 		if itemErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
@@ -448,7 +482,7 @@ func (h StorageHandler) AddToCollection(c *gin.Context) {
 		if req.ItemID != 0 {
 			itemErr = h.db().First(&col, "id = ?", req.ItemID).Error
 		} else {
-			itemErr = h.db().First(&col, "name = ?", req.ItemName).Error
+			itemErr = scopeAlbum(h.db().Where("name = ?", req.ItemName)).First(&col).Error
 		}
 		if itemErr != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "Target collection not found"})
@@ -456,6 +490,11 @@ func (h StorageHandler) AddToCollection(c *gin.Context) {
 		}
 		if col.ID == req.CollectionID {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot add collection to itself"})
+			return
+		}
+		// 循环嵌套检测：目标收藏集的祖先链不能包含当前收藏集
+		if wouldCycle(h.db(), col.ID, req.CollectionID) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Cannot add collection: it would create a circular reference"})
 			return
 		}
 		if !owns(col.CreatedBy) {
@@ -485,6 +524,34 @@ func (h StorageHandler) AddToCollection(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Added successfully"})
+}
+
+// wouldCycle 判断将 child 收藏集放入 parent 是否会形成循环嵌套：
+// 从 child 沿"包含关系"向上回溯祖先链，若途经 parent 则成环
+func wouldCycle(db *gorm.DB, childID, parentID uint32) bool {
+	visited := map[uint32]bool{childID: true}
+	queue := []uint32{childID}
+	for len(queue) > 0 {
+		cur := queue[0]
+		queue = queue[1:]
+		// cur 被哪些收藏集直接包含
+		var parents []uint32
+		if err := db.Model(&models.CollectionItem{}).
+			Where("item_type = ? AND item_id = ?", "collection", cur).
+			Pluck("collection_id", &parents).Error; err != nil {
+			return true // 查询失败按成环处理，保守拒绝
+		}
+		for _, pid := range parents {
+			if pid == parentID {
+				return true
+			}
+			if !visited[pid] {
+				visited[pid] = true
+				queue = append(queue, pid)
+			}
+		}
+	}
+	return false
 }
 
 func (h StorageHandler) GetRandomFromCollection(c *gin.Context) {
@@ -656,7 +723,9 @@ func (h StorageHandler) UploadImages(c *gin.Context) {
 	if album.CoverImage == nil && firstFilename != "" {
 		cover := firstFilename
 		album.CoverImage = &cover
-		_ = h.db().Save(&album).Error
+		if err := h.db().Save(&album).Error; err != nil {
+			log.Printf("WARN: failed to set album %d cover image: %v", album.ID, err)
+		}
 	}
 
 	c.JSON(http.StatusOK, gin.H{"ids": insertedIDs, "count": len(insertedIDs), "failures": failedFiles})
@@ -848,7 +917,9 @@ func (h StorageHandler) DeleteImage(c *gin.Context) {
 			} else {
 				album.CoverImage = nil
 			}
-			_ = h.db().Save(&album).Error
+			if err := h.db().Save(&album).Error; err != nil {
+				log.Printf("WARN: failed to update album %d cover after deletion: %v", album.ID, err)
+			}
 		}
 	}
 

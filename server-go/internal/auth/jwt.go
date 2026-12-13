@@ -12,11 +12,11 @@ import (
 // Claims JWT 令牌中存储的声明（Payload）
 // 包含用户的身份信息，用于在请求中识别用户身份
 type Claims struct {
-	ID            uint32 `json:"id"`       // 用户ID
-	Username      string `json:"username"` // 用户名
-	Role          string `json:"role"`     // 用户角色：admin 或 user
-	TokenVersion  uint32 `json:"tv"`       // 令牌版本号：与用户表比对，改密/改角色后旧令牌失效
-	jwt.RegisteredClaims         // JWT 标准声明（过期时间、签发时间等）
+	ID                   uint32 `json:"id"`       // 用户ID
+	Username             string `json:"username"` // 用户名
+	Role                 string `json:"role"`     // 用户角色：admin 或 user
+	TokenVersion         uint32 `json:"tv"`       // 令牌版本号：与用户表比对，改密/改角色后旧令牌失效
+	jwt.RegisteredClaims        // JWT 标准声明（过期时间、签发时间等）
 }
 
 // SignToken 使用用户信息生成 JWT 令牌

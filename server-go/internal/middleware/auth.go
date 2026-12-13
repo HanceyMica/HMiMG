@@ -127,6 +127,13 @@ func CtxUser(c *gin.Context) (userID uint32, role string, ok bool) {
 	return userID, role, true
 }
 
+// CtxRole 返回当前用户角色（未认证时为空串）
+func CtxRole(c *gin.Context) string {
+	roleAny, _ := c.Get(ContextRoleKey)
+	role, _ := roleAny.(string)
+	return role
+}
+
 // VisibleImageSubquery 返回当前用户可见图片的过滤条件
 // 管理员可见全部；普通用户可见自己上传的或自己相册内的图片
 func VisibleImageSubquery(db *gorm.DB, userID uint32, role string) *gorm.DB {

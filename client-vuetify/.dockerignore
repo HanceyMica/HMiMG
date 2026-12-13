@@ -1,0 +1,14 @@
+node_modules/
+dist/
+.vite/
+.env
+.env.local
+.git
+.gitignore
+*.log
+*.zip
+Dockerfile
+.dockerignore
+nginx.conf
+README.md
+bun.lock

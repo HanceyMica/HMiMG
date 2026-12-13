@@ -138,21 +138,21 @@ func Load() (Config, error) {
 	}
 	trustProxy := getBool("TRUST_PROXY", false)
 	return Config{
-		Port:           port,
-		JWTSecret:      jwtSecret,
-		DBDriver:       getString("DB_DRIVER", "mysql"),
-		DBHost:         getString("DB_HOST", "127.0.0.1"),
-		DBPort:         dbPort,
-		DBUser:         getString("DB_USER", "hmimg"),
-		DBPass:         getString("DB_PASSWORD", "hmimg_password"),
-		DBName:         getString("DB_NAME", "hmimg_db"),
-		DBConfigured:   HasDatabaseConfig(),
-		UploadDir:      uploadDir,
-		MaxUploadBytes: getInt64("MAX_UPLOAD_BYTES", 200<<20),
-		CORSOrigins:    getCORSOrigins(),
+		Port:             port,
+		JWTSecret:        jwtSecret,
+		DBDriver:         getString("DB_DRIVER", "mysql"),
+		DBHost:           getString("DB_HOST", "127.0.0.1"),
+		DBPort:           dbPort,
+		DBUser:           getString("DB_USER", "hmimg"),
+		DBPass:           getString("DB_PASSWORD", "hmimg_password"),
+		DBName:           getString("DB_NAME", "hmimg_db"),
+		DBConfigured:     HasDatabaseConfig(),
+		UploadDir:        uploadDir,
+		MaxUploadBytes:   getInt64("MAX_UPLOAD_BYTES", 200<<20),
+		CORSOrigins:      getCORSOrigins(),
 		FilesRequireAuth: getBool("FILES_REQUIRE_AUTH", false),
-		FrontendDir:    frontendDir,
-		TrustProxy:     trustProxy,
+		FrontendDir:      frontendDir,
+		TrustProxy:       trustProxy,
 	}, nil
 }
 
