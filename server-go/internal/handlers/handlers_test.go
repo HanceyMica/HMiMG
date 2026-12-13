@@ -22,6 +22,8 @@ func TestSanitizeUploadPath(t *testing.T) {
 		{"traversal prefix", "../secret.txt", true},
 		{"nested traversal", "a/../../secret.txt", true},
 		{"windows abs path", `C:\Users\secret.txt`, true},
+		{"backslash traversal", `..\..\secret.txt`, true},
+		{"backslash in filename", `2026\12\photo.jpg`, true},
 		{"traversal in middle", "a/../..", true},
 		{"install lock file", ".installed.lock", true},
 		{"hidden file in subdirectory", "2026/12/.write_test", true},
