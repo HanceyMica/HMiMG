@@ -5,15 +5,35 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"time"
 
 	"hmimg-server-go/internal/config"
 	"hmimg-server-go/internal/dbstate"
 	"hmimg-server-go/internal/handlers"
 	"hmimg-server-go/internal/middleware"
+	"hmimg-server-go/internal/ratelimit"
 
 	"github.com/gin-contrib/cors"
 	"github.com/gin-gonic/gin"
 )
+
+// corsConfig 根据配置构建 CORS 规则
+// 默认仅放行本地开发来源；CORS_ORIGINS 支持逗号分隔白名单，"*" 表示放行全部（不推荐）
+func corsConfig(cfg config.Config) cors.Config {
+	base := cors.Config{
+		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
+		AllowHeaders:     []string{"Authorization", "Content-Type"},
+		ExposeHeaders:    []string{"Content-Length"},
+		AllowCredentials: false,
+		MaxAge:           12 * time.Hour,
+	}
+	if len(cfg.CORSOrigins) == 1 && cfg.CORSOrigins[0] == "*" {
+		base.AllowAllOrigins = true
+		return base
+	}
+	base.AllowOrigins = cfg.CORSOrigins
+	return base
+}
 
 // NewRouter 构建全部路由
 // /api/install/* 始终挂载（安装完成后接口内部返回 404）
@@ -21,15 +41,19 @@ import (
 func NewRouter(cfg config.Config) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
-	r.Use(cors.New(cors.Config{
-		AllowAllOrigins:  true,
-		AllowMethods:     []string{"GET", "POST", "PUT", "DELETE", "OPTIONS"},
-		AllowHeaders:     []string{"Authorization", "Content-Type"},
-		ExposeHeaders:    []string{"Content-Length"},
-		AllowCredentials: false,
-	}))
+
+	// 未部署于可信反向代理之后时，不信任 X-Forwarded-* 头，
+	// ClientIP 直接取自 TCP 远端地址，防止限流被伪造头绕过
+	if !cfg.TrustProxy {
+		_ = r.SetTrustedProxies(nil)
+	}
+
+	r.Use(cors.New(corsConfig(cfg)))
 
 	r.MaxMultipartMemory = 32 << 20
+
+	// 登录接口 IP 限流：每 IP 每 5 分钟最多 10 次尝试
+	loginIPLimiter := ratelimit.NewFixedWindow(10, 5*time.Minute)
 
 	installHandler := handlers.InstallHandler{Cfg: cfg}
 	install := r.Group("/api/install")
@@ -43,11 +67,11 @@ func NewRouter(cfg config.Config) *gin.Engine {
 	api := r.Group("/api")
 	api.Use(requireInstalled())
 	{
-		authHandler := handlers.AuthHandler{Cfg: cfg}
+		authHandler := handlers.NewAuthHandler(cfg)
 		settingsHandler := handlers.SettingsHandler{}
 		storageHandler := handlers.StorageHandler{Cfg: cfg, DBDriver: cfg.DBDriver, UploadDir: cfg.UploadDir}
 
-		api.POST("/login", authHandler.Login)
+		api.POST("/login", middleware.IPRateLimit(loginIPLimiter), authHandler.Login)
 		api.POST("/register", authHandler.Register)
 
 		api.GET("/settings/public", settingsHandler.GetPublic)
@@ -78,7 +102,7 @@ func NewRouter(cfg config.Config) *gin.Engine {
 			protected.DELETE("/collections/:id", storageHandler.DeleteCollection)
 			protected.POST("/collections/add", storageHandler.AddToCollection)
 
-			protected.POST("/upload", storageHandler.UploadImages)
+			protected.POST("/upload", middleware.MaxBody(cfg.MaxUploadBytes), storageHandler.UploadImages)
 			protected.GET("/images", storageHandler.GetImages)
 			protected.GET("/images/:id", storageHandler.GetImage)
 			protected.PUT("/images/:id", storageHandler.UpdateImage)

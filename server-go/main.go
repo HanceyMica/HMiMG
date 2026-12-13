@@ -3,6 +3,7 @@ package main
 import (
 	"fmt"
 	"log"
+	"net/http"
 	"time"
 
 	"hmimg-server-go/internal/bootstrap"
@@ -25,8 +26,17 @@ func main() {
 	initDatabase(cfg)
 
 	r := server.NewRouter(cfg)
-	addr := fmt.Sprintf(":%d", cfg.Port)
-	if err := r.Run(addr); err != nil {
+
+	// 显式设置超时，防止 Slowloris 慢连接耗尽资源
+	srv := &http.Server{
+		Addr:              fmt.Sprintf(":%d", cfg.Port),
+		Handler:           r,
+		ReadHeaderTimeout: 10 * time.Second,
+		ReadTimeout:       60 * time.Second,
+		WriteTimeout:      60 * time.Second,
+		IdleTimeout:       120 * time.Second,
+	}
+	if err := srv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 		log.Fatal(err)
 	}
 }

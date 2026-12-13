@@ -4,12 +4,14 @@ import (
 	"errors"
 	"net/http"
 	"strconv"
+	"time"
 
 	"hmimg-server-go/internal/auth"
 	"hmimg-server-go/internal/config"
 	"hmimg-server-go/internal/dbstate"
 	"hmimg-server-go/internal/middleware"
 	"hmimg-server-go/internal/models"
+	"hmimg-server-go/internal/ratelimit"
 
 	"github.com/gin-gonic/gin"
 	"golang.org/x/crypto/bcrypt"
@@ -19,6 +21,14 @@ import (
 // AuthHandler 认证与用户管理处理器
 type AuthHandler struct {
 	Cfg config.Config
+
+	// loginLockout 登录失败锁定器：同一账号连续失败 5 次锁定 15 分钟
+	loginLockout *ratelimit.Lockout
+}
+
+// NewAuthHandler 构造 AuthHandler 并初始化登录锁定器
+func NewAuthHandler(cfg config.Config) AuthHandler {
+	return AuthHandler{Cfg: cfg, loginLockout: ratelimit.NewLockout(5, 15*time.Minute)}
 }
 
 // db 获取当前数据库连接（来自 dbstate，安装完成后动态生效）
@@ -37,15 +47,29 @@ func (h AuthHandler) Login(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
 		return
 	}
+
+	// 账号维度锁定：连续失败后临时锁定，防止针对性暴力破解
+	accountKey := "account:" + req.Username
+	if remain := h.loginLockout.Locked(accountKey); remain > 0 {
+		c.JSON(http.StatusTooManyRequests, gin.H{
+			"error":       "Account temporarily locked due to repeated failed logins",
+			"retry_after": int(remain.Seconds()) + 1,
+		})
+		return
+	}
+
 	var user models.User
 	if err := h.db().First(&user, "username = ?", req.Username).Error; err != nil {
+		h.loginLockout.Fail(accountKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
 		return
 	}
 	if bcrypt.CompareHashAndPassword([]byte(user.Password), []byte(req.Password)) != nil {
+		h.loginLockout.Fail(accountKey)
 		c.JSON(http.StatusUnauthorized, gin.H{"error": "Invalid credentials"})
 		return
 	}
+	h.loginLockout.Success(accountKey)
 	token, err := auth.SignToken(user, h.Cfg.JWTSecret)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to sign token"})

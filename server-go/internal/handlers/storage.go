@@ -537,6 +537,11 @@ func (h StorageHandler) UploadImages(c *gin.Context) {
 
 	form, err := c.MultipartForm()
 	if err != nil || form == nil {
+		// http.MaxBytesReader 触发的超限在这里表现为 multipart 解析错误
+		if err != nil && strings.Contains(err.Error(), "http: request body too large") {
+			c.JSON(http.StatusRequestEntityTooLarge, gin.H{"error": "Request body too large"})
+			return
+		}
 		c.JSON(http.StatusBadRequest, gin.H{"error": "No files uploaded"})
 		return
 	}

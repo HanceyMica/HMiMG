@@ -55,10 +55,11 @@ func SignToken(user models.User, secret string) (string, error) {
 //   - error: 解析或验证失败时的错误信息
 func ParseToken(tokenString, secret string) (Claims, error) {
 	// 解析令牌，验证签名和过期时间
+	// WithValidMethods 显式限定仅接受 HS256，防止算法混淆攻击
+	// （如攻击者伪造 alg 为 HS384/none 的令牌绕过校验）
 	token, err := jwt.ParseWithClaims(tokenString, &Claims{}, func(token *jwt.Token) (interface{}, error) {
-		// 验证签名算法是否为 HS256
 		return []byte(secret), nil
-	})
+	}, jwt.WithValidMethods([]string{jwt.SigningMethodHS256.Alg()}))
 	if err != nil {
 		return Claims{}, err
 	}

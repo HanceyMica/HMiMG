@@ -40,6 +40,13 @@ type Config struct {
 
 	UploadDir string
 
+	// MaxUploadBytes 单次上传请求体最大字节数（MAX_UPLOAD_BYTES，默认 200MB）
+	MaxUploadBytes int64
+
+	// CORSOrigins 允许跨域的来源列表（CORS_ORIGINS，逗号分隔）
+	// 设为 * 表示放行全部来源（不推荐）；未配置时默认仅放行本地开发端口
+	CORSOrigins []string
+
 	// FrontendDir 前端静态文件目录（前后端不分离部署），为空时后端不托管前端
 	FrontendDir string
 
@@ -127,19 +134,49 @@ func Load() (Config, error) {
 	}
 	trustProxy := getBool("TRUST_PROXY", false)
 	return Config{
-		Port:         port,
-		JWTSecret:    jwtSecret,
-		DBDriver:     getString("DB_DRIVER", "mysql"),
-		DBHost:       getString("DB_HOST", "127.0.0.1"),
-		DBPort:       dbPort,
-		DBUser:       getString("DB_USER", "hmimg"),
-		DBPass:       getString("DB_PASSWORD", "hmimg_password"),
-		DBName:       getString("DB_NAME", "hmimg_db"),
-		DBConfigured: HasDatabaseConfig(),
-		UploadDir:    uploadDir,
-		FrontendDir:  frontendDir,
-		TrustProxy:   trustProxy,
+		Port:           port,
+		JWTSecret:      jwtSecret,
+		DBDriver:       getString("DB_DRIVER", "mysql"),
+		DBHost:         getString("DB_HOST", "127.0.0.1"),
+		DBPort:         dbPort,
+		DBUser:         getString("DB_USER", "hmimg"),
+		DBPass:         getString("DB_PASSWORD", "hmimg_password"),
+		DBName:         getString("DB_NAME", "hmimg_db"),
+		DBConfigured:   HasDatabaseConfig(),
+		UploadDir:      uploadDir,
+		MaxUploadBytes: getInt64("MAX_UPLOAD_BYTES", 200<<20),
+		CORSOrigins:    getCORSOrigins(),
+		FrontendDir:    frontendDir,
+		TrustProxy:     trustProxy,
 	}, nil
+}
+
+// defaultCORSOrigins 本地开发默认跨域来源（前端 dev server 端口）
+var defaultCORSOrigins = []string{
+	"http://localhost:9109",
+	"http://127.0.0.1:9109",
+}
+
+// getCORSOrigins 解析 CORS_ORIGINS（逗号分隔的来源列表）
+// 未配置时返回本地开发默认值；配置 * 表示放行全部来源
+func getCORSOrigins() []string {
+	raw := strings.TrimSpace(os.Getenv("CORS_ORIGINS"))
+	if raw == "" {
+		return defaultCORSOrigins
+	}
+	if raw == "*" {
+		return []string{"*"}
+	}
+	out := make([]string, 0, 4)
+	for _, part := range strings.Split(raw, ",") {
+		if v := strings.TrimSpace(part); v != "" {
+			out = append(out, v)
+		}
+	}
+	if len(out) == 0 {
+		return defaultCORSOrigins
+	}
+	return out
 }
 
 func resolveJWTSecret() (string, error) {
@@ -279,6 +316,19 @@ func getInt(key string, def int) int {
 		return def
 	}
 	parsed, err := strconv.Atoi(v)
+	if err != nil {
+		return def
+	}
+	return parsed
+}
+
+// getInt64 读取整型环境变量（64 位），缺省或非法时返回默认值
+func getInt64(key string, def int64) int64 {
+	v := os.Getenv(key)
+	if v == "" {
+		return def
+	}
+	parsed, err := strconv.ParseInt(v, 10, 64)
 	if err != nil {
 		return def
 	}

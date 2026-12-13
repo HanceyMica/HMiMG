@@ -37,3 +37,7 @@ dist/
 # Uploaded Files
 server-go/uploads/*
 !server-go/uploads/.gitkeep
+
+# Analysis report (local artifact)
+docs/HMiMG工程问题分析报告.docx
+docs/~$*.docx
