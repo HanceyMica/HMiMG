@@ -9,6 +9,7 @@ dist/
 *.zip
 Dockerfile
 .dockerignore
-nginx.conf
+# nginx.conf 不能排除：镜像的最后一个阶段要复制它
+design-assets
 README.md
 bun.lock
