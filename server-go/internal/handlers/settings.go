@@ -1,14 +1,18 @@
 package handlers
 
 import (
-	"fmt"
+	"encoding/json"
+	"math"
 	"net/http"
+	"strconv"
+	"strings"
 
 	"hmimg-server-go/internal/dbstate"
 	"hmimg-server-go/internal/models"
 
 	"github.com/gin-gonic/gin"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // SettingsHandler 系统设置处理器
@@ -20,6 +24,10 @@ func (h SettingsHandler) db() *gorm.DB {
 	return dbstate.DB()
 }
 
+// settingKeyCol 设置表的键列。列名 key 在部分数据库中是保留字，
+// 交给方言按各自的规则加引号（MySQL 用反引号，PostgreSQL 用双引号）
+var settingKeyCol = clause.Column{Name: "key"}
+
 // GetPublic 获取公开的设置项（无需认证即可访问）
 // 返回给客户端的设置，如网站标题、是否允许注册等
 //
@@ -28,7 +36,7 @@ func (h SettingsHandler) db() *gorm.DB {
 func (h SettingsHandler) GetPublic(c *gin.Context) {
 	var settings []models.Setting
 	// 只查询公开的设置项
-	if err := h.db().Where("`key` IN ?", []string{"allow_registration", "website_title", "default_language"}).Find(&settings).Error; err != nil {
+	if err := h.db().Where("? IN ?", settingKeyCol, []string{"allow_registration", "website_title", "default_language"}).Find(&settings).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load settings"})
 		return
 	}
@@ -56,20 +64,32 @@ func (h SettingsHandler) GetPublic(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
-// GetAll 获取所有设置项（需要管理员权限）
-// 返回完整的设置列表，包括内部设置
+// adminSettingKeys 管理员可编辑的设置项
+var adminSettingKeys = []string{"allow_registration", "max_users", "website_title", "default_language"}
+
+// allowedLanguages 可选的默认界面语言（需与前端语言包一致）
+var allowedLanguages = map[string]bool{"zh": true, "en": true, "ja": true}
+
+// GetAll 获取管理员可编辑的设置项
+// 安装状态等内部标志不对外返回
 //
 // GET /api/settings（需管理员认证）
-// 响应示例：{"allow_registration": "false", "max_users": "3", "website_title": "HMiMG", ...}
+// 响应示例：{"allow_registration": "false", "max_users": "3", "website_title": "HMiMG", "default_language": "zh"}
 func (h SettingsHandler) GetAll(c *gin.Context) {
 	var settings []models.Setting
-	if err := h.db().Find(&settings).Error; err != nil {
+	// 只查询对外可见的设置项
+	if err := h.db().Where("? IN ?", settingKeyCol, adminSettingKeys).Find(&settings).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load settings"})
 		return
 	}
 
-	// 将设置列表转换为 key-value Map
-	out := gin.H{}
+	// 将设置列表转换为 key-value Map，并补齐缺省值
+	out := gin.H{
+		"allow_registration": "false",
+		"max_users":          "100",
+		"website_title":      "HMiMG",
+		"default_language":   "zh",
+	}
 	for _, s := range settings {
 		out[s.Key] = s.Value
 	}
@@ -77,6 +97,7 @@ func (h SettingsHandler) GetAll(c *gin.Context) {
 }
 
 // updateSettingsRequest 更新设置请求体结构
+// 字段类型不固定：数值与布尔值可能以数字或字符串形式提交，统一解析后再校验
 type updateSettingsRequest struct {
 	MaxUsers          interface{} `json:"max_users"`          // 最大用户数
 	AllowRegistration interface{} `json:"allow_registration"` // 是否允许注册（true/false）
@@ -84,8 +105,51 @@ type updateSettingsRequest struct {
 	DefaultLanguage   interface{} `json:"default_language"`   // 默认语言
 }
 
+// parseSettingInt 解析整数设置，兼容 JSON 数字与字符串两种写法
+func parseSettingInt(v interface{}) (int, bool) {
+	switch x := v.(type) {
+	case float64:
+		if x != math.Trunc(x) || x < math.MinInt32 || x > math.MaxInt32 {
+			return 0, false
+		}
+		return int(x), true
+	case string:
+		n, err := strconv.Atoi(strings.TrimSpace(x))
+		return n, err == nil
+	case json.Number:
+		n, err := x.Int64()
+		return int(n), err == nil
+	}
+	return 0, false
+}
+
+// parseSettingBool 解析布尔设置，兼容 JSON 布尔值与 "true"/"false" 字符串
+func parseSettingBool(v interface{}) (bool, bool) {
+	switch x := v.(type) {
+	case bool:
+		return x, true
+	case string:
+		switch strings.ToLower(strings.TrimSpace(x)) {
+		case "true", "1", "yes":
+			return true, true
+		case "false", "0", "no":
+			return false, true
+		}
+	}
+	return false, false
+}
+
+// parseSettingString 解析文本设置，去除首尾空白
+func parseSettingString(v interface{}) (string, bool) {
+	s, ok := v.(string)
+	if !ok {
+		return "", false
+	}
+	return strings.TrimSpace(s), true
+}
+
 // Update 处理更新设置请求（需要管理员权限）
-// 支持部分更新，只更新提供的字段
+// 支持部分更新，只更新提供的字段。全部字段校验通过后才写入，避免写入一半
 //
 // PUT /api/settings（需管理员认证）
 // 请求体：{"max_users": 10, "allow_registration": true, "website_title": "New Title", ...}
@@ -97,34 +161,56 @@ func (h SettingsHandler) Update(c *gin.Context) {
 		return
 	}
 
-	// 更新最大用户数（如果提供）
+	// 先完成全部校验，再统一写入
+	updates := make(map[string]string)
+
 	if req.MaxUsers != nil {
-		if err := h.upsert("max_users", fmt.Sprintf("%v", req.MaxUsers)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update max_users: " + err.Error()})
+		n, ok := parseSettingInt(req.MaxUsers)
+		if !ok || n < 1 || n > 100000 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "max_users must be an integer between 1 and 100000"})
 			return
 		}
+		updates["max_users"] = strconv.Itoa(n)
 	}
 
-	// 更新允许注册设置（如果提供）
 	if req.AllowRegistration != nil {
-		if err := h.upsert("allow_registration", fmt.Sprintf("%v", req.AllowRegistration)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update allow_registration: " + err.Error()})
+		b, ok := parseSettingBool(req.AllowRegistration)
+		if !ok {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "allow_registration must be true or false"})
 			return
 		}
+		updates["allow_registration"] = strconv.FormatBool(b)
 	}
 
-	// 更新网站标题（如果提供）
 	if req.WebsiteTitle != nil {
-		if err := h.upsert("website_title", fmt.Sprintf("%v", req.WebsiteTitle)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update website_title: " + err.Error()})
+		title, ok := parseSettingString(req.WebsiteTitle)
+		if !ok || title == "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "website_title is required"})
 			return
 		}
+		if len([]rune(title)) > 100 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "website_title must be at most 100 characters"})
+			return
+		}
+		updates["website_title"] = title
 	}
 
-	// 更新默认语言（如果提供）
 	if req.DefaultLanguage != nil {
-		if err := h.upsert("default_language", fmt.Sprintf("%v", req.DefaultLanguage)); err != nil {
-			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update default_language: " + err.Error()})
+		lang, ok := parseSettingString(req.DefaultLanguage)
+		if !ok || !allowedLanguages[lang] {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "default_language must be one of zh, en, ja"})
+			return
+		}
+		updates["default_language"] = lang
+	}
+
+	for _, key := range adminSettingKeys {
+		value, provided := updates[key]
+		if !provided {
+			continue
+		}
+		if err := h.upsert(key, value); err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update " + key})
 			return
 		}
 	}
@@ -134,16 +220,9 @@ func (h SettingsHandler) Update(c *gin.Context) {
 
 // upsert 插入或更新单个设置项
 // 如果设置项已存在则更新，不存在则创建
-//
-// 参数：
-//   - key: 设置项的键名
-//   - value: 设置项的新值
-//
-// 返回值：
-//   - error: 操作失败时的错误信息
 func (h SettingsHandler) upsert(key, value string) error {
 	var s models.Setting
-	err := h.db().Where("`key` = ?", key).First(&s).Error
+	err := h.db().Where("? = ?", settingKeyCol, key).First(&s).Error
 	if err != nil {
 		// 记录不存在，创建新记录
 		if err == gorm.ErrRecordNotFound {

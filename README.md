@@ -41,6 +41,8 @@ HMiMG uses a web installer instead of any default credentials or SQL imports:
 
 *Note: If you use Docker Compose, the database is provisioned automatically and the wizard starts at the admin step.*
 
+The install lock is a file in the upload directory (`uploads/.installed.lock`, stored on the data volume in Docker). It is independent of the database, so the installer does **not** reopen when the database is temporarily unreachable. To reinstall (for example after switching to an empty database), delete that file or start the server with `ALLOW_REINSTALL=true`.
+
 ## Setup (Local Development)
 
 ### Prepare Database

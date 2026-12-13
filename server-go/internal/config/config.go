@@ -5,6 +5,7 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"errors"
+	"fmt"
 	"log"
 	"os"
 	"path/filepath"
@@ -35,6 +36,10 @@ type Config struct {
 	DBPass   string
 	DBName   string
 
+	// DBSSLMode PostgreSQL 连接的 SSL 模式（DB_SSLMODE，默认 disable；
+	// 托管数据库通常要求 require 或 verify-full），MySQL 不使用
+	DBSSLMode string
+
 	// DBConfigured 表示环境变量或 .env 中是否显式配置了数据库连接
 	DBConfigured bool
 
@@ -51,8 +56,16 @@ type Config struct {
 	// 默认关闭以兼容外链分享场景；需要严格隐私时开启
 	FilesRequireAuth bool
 
+	// KeepImageMetadata 保留图片内的拍摄时间、设备、位置等元数据（KEEP_IMAGE_METADATA）
+	// 默认移除，避免随外链泄露位置等信息；仅对 JPEG、PNG 生效且不重新编码像素
+	KeepImageMetadata bool
+
 	// FrontendDir 前端静态文件目录（前后端不分离部署），为空时后端不托管前端
 	FrontendDir string
+
+	// AllowReinstall 允许在安装锁文件存在时重新开放安装向导（ALLOW_REINSTALL）
+	// 仅在确实需要重装（例如更换为空库）时临时开启
+	AllowReinstall bool
 
 	TrustProxy bool
 }
@@ -63,7 +76,7 @@ func HasDatabaseConfig() bool {
 }
 
 // SaveDatabaseConfig 将数据库配置写入 .env 文件
-// 保留文件中其他非 DB_* 配置行（如 JWT_SECRET、PORT）
+// 文件中原有的注释、空行和其他配置行（如 JWT_SECRET、PORT）保持不变，仅替换 DB_* 各项
 func SaveDatabaseConfig(dbcfg DatabaseConfig) error {
 	dbKeys := map[string]string{
 		"DB_DRIVER":   dbcfg.Driver,
@@ -73,47 +86,67 @@ func SaveDatabaseConfig(dbcfg DatabaseConfig) error {
 		"DB_PASSWORD": dbcfg.Pass,
 		"DB_NAME":     dbcfg.Name,
 	}
+	dbOrder := []string{"DB_DRIVER", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"}
 
-	var kept []string
-	f, err := os.Open(".env")
-	if err == nil {
-		defer f.Close()
-		scanner := bufio.NewScanner(f)
-		for scanner.Scan() {
-			line := strings.TrimSpace(scanner.Text())
-			if line == "" || strings.HasPrefix(line, "#") {
-				continue
-			}
-			key, _, ok := strings.Cut(strings.TrimPrefix(line, "export "), "=")
-			if !ok {
-				continue
-			}
-			if _, isDB := dbKeys[strings.TrimSpace(key)]; isDB {
-				continue
-			}
-			kept = append(kept, line)
+	for _, k := range dbOrder {
+		encoded, err := encodeEnvValue(dbKeys[k])
+		if err != nil {
+			return fmt.Errorf("%s: %w", k, err)
 		}
-		if err := scanner.Err(); err != nil {
-			return err
-		}
-	} else if !os.IsNotExist(err) {
+		dbKeys[k] = encoded
+	}
+
+	data, err := os.ReadFile(".env")
+	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	// 统一换行符处理，原文件为 CRLF 时在末尾还原
+	text := strings.ReplaceAll(string(data), "\r\n", "\n")
 
-	var out strings.Builder
-	if len(kept) > 0 {
-		out.WriteString(strings.Join(kept, "\n"))
-		out.WriteString("\n\n")
+	var out []string
+	wroteDB := false
+	for _, line := range strings.Split(text, "\n") {
+		trimmed := strings.TrimSpace(line)
+		// 注释与空行原样保留
+		if trimmed == "" || strings.HasPrefix(trimmed, "#") {
+			out = append(out, line)
+			continue
+		}
+		key, _, ok := strings.Cut(strings.TrimPrefix(trimmed, "export "), "=")
+		_, isDB := dbKeys[strings.TrimSpace(key)]
+		if !ok || !isDB {
+			out = append(out, line)
+			continue
+		}
+		// 原有的 DB_* 配置：在第一次出现的位置写入新的数据库配置块，其余旧行删除
+		if !wroteDB {
+			wroteDB = true
+			out = append(out, "# Database (written by installer)")
+			for _, k := range dbOrder {
+				out = append(out, k+"="+dbKeys[k])
+			}
+		}
 	}
-	out.WriteString("# Database (written by installer)\n")
-	for _, k := range []string{"DB_DRIVER", "DB_HOST", "DB_PORT", "DB_USER", "DB_PASSWORD", "DB_NAME"} {
-		out.WriteString(k + "=" + dbKeys[k] + "\n")
+	if !wroteDB {
+		if n := len(out); n > 0 && strings.TrimSpace(out[n-1]) != "" {
+			out = append(out, "")
+		}
+		out = append(out, "# Database (written by installer)")
+		for _, k := range dbOrder {
+			out = append(out, k+"="+dbKeys[k])
+		}
+	}
+	// 结尾保留一个换行
+	result := strings.TrimRight(strings.Join(out, "\n"), "\n") + "\n"
+	if strings.Contains(string(data), "\r\n") {
+		result = strings.ReplaceAll(result, "\n", "\r\n")
 	}
 
-	for k, v := range dbKeys {
-		_ = os.Setenv(k, v)
+	// 进程环境使用未编码的原值；文件内容已被编码，需还原
+	for _, k := range dbOrder {
+		_ = os.Setenv(k, decodeEnvValue(dbKeys[k]))
 	}
-	return os.WriteFile(".env", []byte(out.String()), 0o600)
+	return writeEnvFile(".env", []byte(result))
 }
 
 func Load() (Config, error) {
@@ -138,21 +171,24 @@ func Load() (Config, error) {
 	}
 	trustProxy := getBool("TRUST_PROXY", false)
 	return Config{
-		Port:             port,
-		JWTSecret:        jwtSecret,
-		DBDriver:         getString("DB_DRIVER", "mysql"),
-		DBHost:           getString("DB_HOST", "127.0.0.1"),
-		DBPort:           dbPort,
-		DBUser:           getString("DB_USER", "hmimg"),
-		DBPass:           getString("DB_PASSWORD", "hmimg_password"),
-		DBName:           getString("DB_NAME", "hmimg_db"),
-		DBConfigured:     HasDatabaseConfig(),
-		UploadDir:        uploadDir,
-		MaxUploadBytes:   getInt64("MAX_UPLOAD_BYTES", 200<<20),
-		CORSOrigins:      getCORSOrigins(),
-		FilesRequireAuth: getBool("FILES_REQUIRE_AUTH", false),
-		FrontendDir:      frontendDir,
-		TrustProxy:       trustProxy,
+		Port:              port,
+		JWTSecret:         jwtSecret,
+		DBDriver:          getString("DB_DRIVER", "mysql"),
+		DBHost:            getString("DB_HOST", "127.0.0.1"),
+		DBPort:            dbPort,
+		DBUser:            getString("DB_USER", "hmimg"),
+		DBPass:            getString("DB_PASSWORD", "hmimg_password"),
+		DBName:            getString("DB_NAME", "hmimg_db"),
+		DBSSLMode:         strings.TrimSpace(os.Getenv("DB_SSLMODE")),
+		DBConfigured:      HasDatabaseConfig(),
+		UploadDir:         uploadDir,
+		MaxUploadBytes:    getInt64("MAX_UPLOAD_BYTES", 200<<20),
+		CORSOrigins:       getCORSOrigins(),
+		FilesRequireAuth:  getBool("FILES_REQUIRE_AUTH", false),
+		KeepImageMetadata: getBool("KEEP_IMAGE_METADATA", false),
+		FrontendDir:       frontendDir,
+		AllowReinstall:    getBool("ALLOW_REINSTALL", false),
+		TrustProxy:        trustProxy,
 	}, nil
 }
 
@@ -245,26 +281,78 @@ func readEnvFileValue(filePath, key string) string {
 		if !ok || strings.TrimSpace(k) != key {
 			continue
 		}
-		v = strings.TrimSpace(v)
-		if len(v) >= 2 {
-			if (v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'') {
-				v = v[1 : len(v)-1]
-			}
-		}
+		v = decodeEnvValue(v)
 		return v
 	}
 	return ""
 }
 
+// encodeEnvValue 把值编码为 .env 行中等号右侧的文本。
+// 读取时会去掉首尾空白并剥掉成对引号，所以这类值必须用双引号包裹并转义，才能在重启后原样读回
+func encodeEnvValue(v string) (string, error) {
+	if strings.ContainsAny(v, "\r\n") {
+		return "", errors.New("value must not contain line breaks")
+	}
+	if v == strings.TrimSpace(v) && !strings.HasPrefix(v, `"`) && !strings.HasPrefix(v, "'") {
+		return v, nil
+	}
+	return `"` + strings.NewReplacer(`\`, `\\`, `"`, `\"`).Replace(v) + `"`, nil
+}
+
+// decodeEnvValue 解析 .env 行中等号右侧的文本，是 encodeEnvValue 的逆操作；
+// 不带双引号的旧写法保持原有处理方式（去首尾空白、剥成对的单引号）
+func decodeEnvValue(v string) string {
+	if strings.HasPrefix(v, `"`) {
+		body := v[1:]
+		var sb strings.Builder
+		for i := 0; i < len(body); i++ {
+			if body[i] == '\\' && i+1 < len(body) {
+				i++
+				sb.WriteByte(body[i])
+				continue
+			}
+			if body[i] == '"' {
+				break
+			}
+			sb.WriteByte(body[i])
+		}
+		return sb.String()
+	}
+	v = strings.TrimSpace(v)
+	if len(v) >= 2 && ((v[0] == '"' && v[len(v)-1] == '"') || (v[0] == '\'' && v[len(v)-1] == '\'')) {
+		return v[1 : len(v)-1]
+	}
+	return v
+}
+
+// writeEnvFile 原子写入 .env：先写同目录临时文件再替换，避免写入中途失败留下被截断的配置
+func writeEnvFile(path string, data []byte) error {
+	tmp := path + ".tmp"
+	if err := os.WriteFile(tmp, data, 0o600); err != nil {
+		return err
+	}
+	if err := os.Rename(tmp, path); err != nil {
+		_ = os.Remove(tmp)
+		return err
+	}
+	return nil
+}
+
 // persistEnvValue 将键值写入 .env 文件：已有则原位替换，没有则追加
 func persistEnvValue(filePath, key, value string) error {
-	var lines []string
-	data, err := os.ReadFile(filePath)
+	encoded, err := encodeEnvValue(value)
+	if err != nil {
+		return err
+	}
+	raw, err := os.ReadFile(filePath)
 	if err != nil && !os.IsNotExist(err) {
 		return err
 	}
+	// 统一换行符处理，原文件为 CRLF 时写回 CRLF
+	text := strings.ReplaceAll(string(raw), "\r\n", "\n")
+	lines := []string{}
 	if err == nil {
-		lines = strings.Split(strings.TrimRight(string(data), "\r\n"), "\n")
+		lines = strings.Split(strings.TrimRight(text, "\n"), "\n")
 	}
 
 	replaced := false
@@ -278,7 +366,7 @@ func persistEnvValue(filePath, key, value string) error {
 		}
 		k, _, ok := strings.Cut(trimmed, "=")
 		if ok && strings.TrimSpace(k) == key {
-			lines[i] = key + "=" + value
+			lines[i] = key + "=" + encoded
 			replaced = true
 			break
 		}
@@ -287,10 +375,14 @@ func persistEnvValue(filePath, key, value string) error {
 		if len(lines) > 0 && strings.TrimSpace(lines[len(lines)-1]) != "" {
 			lines = append(lines, "")
 		}
-		lines = append(lines, key+"="+value)
+		lines = append(lines, key+"="+encoded)
 	}
 
-	return os.WriteFile(filePath, []byte(strings.Join(lines, "\n")+"\n"), 0o600)
+	out := strings.Join(lines, "\n") + "\n"
+	if strings.Contains(string(raw), "\r\n") {
+		out = strings.ReplaceAll(out, "\n", "\r\n")
+	}
+	return writeEnvFile(filePath, []byte(out))
 }
 
 func getBool(key string, def bool) bool {
@@ -364,15 +456,10 @@ func loadDotEnvIfExists(filePath string) error {
 			continue
 		}
 		key = strings.TrimSpace(key)
-		val = strings.TrimSpace(val)
 		if key == "" {
 			continue
 		}
-		if len(val) >= 2 {
-			if (val[0] == '"' && val[len(val)-1] == '"') || (val[0] == '\'' && val[len(val)-1] == '\'') {
-				val = val[1 : len(val)-1]
-			}
-		}
+		val = decodeEnvValue(val)
 		if os.Getenv(key) == "" {
 			_ = os.Setenv(key, val)
 		}

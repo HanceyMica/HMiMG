@@ -14,6 +14,7 @@ const routes = [
       { path: 'collection/:id', component: () => import('@/pages/Collection.vue') },
       { path: 'image/:id', component: () => import('@/pages/ImageDetails.vue') },
       { path: 'admin', component: () => import('@/pages/Admin.vue'), meta: { requiresAdmin: true } },
+      { path: 'account', component: () => import('@/pages/Account.vue') },
       { path: 'about', component: () => import('@/pages/About.vue') },
     ],
   },

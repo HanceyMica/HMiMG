@@ -23,6 +23,8 @@ func TestSanitizeUploadPath(t *testing.T) {
 		{"nested traversal", "a/../../secret.txt", true},
 		{"windows abs path", `C:\Users\secret.txt`, true},
 		{"traversal in middle", "a/../..", true},
+		{"install lock file", ".installed.lock", true},
+		{"hidden file in subdirectory", "2026/12/.write_test", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

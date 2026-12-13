@@ -4,11 +4,13 @@ package bootstrap
 import (
 	"errors"
 	"os"
+	"path/filepath"
 
 	"hmimg-server-go/internal/config"
 	"hmimg-server-go/internal/models"
 
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // EnsureUploadDir 确保上传目录存在，不存在则自动创建
@@ -56,6 +58,32 @@ func MarkInstalled(gdb *gorm.DB) error {
 	return SetSetting(gdb, "installed", "true")
 }
 
+// InstallLockName 安装锁文件名，位于上传目录内
+//
+// 上传目录在部署时随数据卷持久化，因此锁文件独立于数据库存在：
+// 数据库不可用时，仅凭锁文件也能判定"本实例已安装"，不会重新开放安装向导
+const InstallLockName = ".installed.lock"
+
+// InstallLockPath 返回安装锁文件的路径
+func InstallLockPath(cfg config.Config) string {
+	return filepath.Join(cfg.UploadDir, InstallLockName)
+}
+
+// InstallLocked 判断安装锁文件是否存在
+func InstallLocked(cfg config.Config) bool {
+	_, err := os.Stat(InstallLockPath(cfg))
+	return err == nil
+}
+
+// CreateInstallLock 写入安装锁文件；已存在时不改动
+func CreateInstallLock(cfg config.Config) error {
+	path := InstallLockPath(cfg)
+	if _, err := os.Stat(path); err == nil {
+		return nil
+	}
+	return os.WriteFile(path, []byte("installed\n"), 0o600)
+}
+
 // LegacyHasUsers 判断是否为旧版本部署（users 表已存在且有数据但缺 installed 标志）
 // 用于升级兼容：旧部署启动时自动补装标志，无需重新走安装向导
 func LegacyHasUsers(gdb *gorm.DB) bool {
@@ -69,10 +97,14 @@ func LegacyHasUsers(gdb *gorm.DB) bool {
 	return count > 0
 }
 
+// settingKeyCol 设置表的键列。列名 key 在部分数据库中是保留字，
+// 交给方言按各自的规则加引号（MySQL 用反引号，PostgreSQL 用双引号）
+var settingKeyCol = clause.Column{Name: "key"}
+
 // GetSetting 读取单个设置项，不存在返回空字符串
 func GetSetting(gdb *gorm.DB, key string) (string, error) {
 	var s models.Setting
-	err := gdb.Where("`key` = ?", key).First(&s).Error
+	err := gdb.Where("? = ?", settingKeyCol, key).First(&s).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return "", nil
 	}
@@ -85,7 +117,7 @@ func GetSetting(gdb *gorm.DB, key string) (string, error) {
 // SetSetting 写入或更新单个设置项
 func SetSetting(gdb *gorm.DB, key, value string) error {
 	var s models.Setting
-	err := gdb.Where("`key` = ?", key).First(&s).Error
+	err := gdb.Where("? = ?", settingKeyCol, key).First(&s).Error
 	if errors.Is(err, gorm.ErrRecordNotFound) {
 		return gdb.Create(&models.Setting{Key: key, Value: value}).Error
 	}

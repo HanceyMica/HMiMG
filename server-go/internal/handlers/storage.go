@@ -2,6 +2,7 @@ package handlers
 
 import (
 	"errors"
+	"io"
 	"log"
 	"math/rand"
 	"mime/multipart"
@@ -11,6 +12,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"hmimg-server-go/internal/config"
@@ -26,11 +28,28 @@ import (
 // StorageHandler 相册/合集/图片存储处理器
 type StorageHandler struct {
 	Cfg       config.Config
-	DBDriver  string
 	UploadDir string
 
 	// FilesRequireAuth 开启后 /api/files/* 需要有效令牌且校验归属（FILES_REQUIRE_AUTH）
 	FilesRequireAuth bool
+
+	// KeepImageMetadata 保留图片内的拍摄时间、设备、位置等元数据（KEEP_IMAGE_METADATA），默认移除
+	KeepImageMetadata bool
+}
+
+// nameCheckMu 串行化"名称查重 + 写入"过程
+// 名称唯一性没有数据库唯一约束兜底，只有先查后写；不加锁时并发请求可以同时通过查重并写入重名记录
+var nameCheckMu sync.Mutex
+
+// validateName 校验相册/合集名称：去除首尾空白后 1-255 个字符
+func validateName(name string) string {
+	if name == "" {
+		return "Name is required"
+	}
+	if len([]rune(name)) > 255 {
+		return "Name must be at most 255 characters"
+	}
+	return ""
 }
 
 // db 获取当前数据库连接（来自 dbstate）
@@ -45,14 +64,21 @@ type createAlbumRequest struct {
 
 func (h StorageHandler) CreateAlbum(c *gin.Context) {
 	var req createAlbumRequest
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if msg := validateName(req.Name); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 		return
 	}
 	var existing models.Album
 	// 同一创建者内名称唯一（管理员全局唯一），不同用户可使用同名相册
 	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
 	userID, _ := userIDAny.(uint32)
+	nameCheckMu.Lock()
+	defer nameCheckMu.Unlock()
 	dup := h.db().Where("name = ?", req.Name)
 	if role := middleware.CtxRole(c); role != "admin" {
 		dup = dup.Where("created_by = ?", userID)
@@ -110,9 +136,10 @@ func (h StorageHandler) GetAlbum(c *gin.Context) {
 	c.JSON(http.StatusOK, albumToJSON(album))
 }
 
+// updateAlbumRequest 未提供的字段保持原值（指针为 nil 表示不修改）
 type updateAlbumRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
 }
 
 func (h StorageHandler) UpdateAlbum(c *gin.Context) {
@@ -138,20 +165,29 @@ func (h StorageHandler) UpdateAlbum(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
-	if req.Name != "" && req.Name != album.Name {
-		// 同一创建者内查重（排除自身）
-		var existing models.Album
-		dup := h.db().Where("name = ? AND id <> ?", req.Name, album.ID)
-		if role != "admin" {
-			dup = dup.Where("created_by = ?", userID)
-		}
-		if err := dup.First(&existing).Error; err == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Album name already exists"})
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if msg := validateName(name); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			return
 		}
-		album.Name = req.Name
+		if name != album.Name {
+			// 同一创建者内查重（排除自身）
+			var existing models.Album
+			dup := h.db().Where("name = ? AND id <> ?", name, album.ID)
+			if role != "admin" {
+				dup = dup.Where("created_by = ?", userID)
+			}
+			if err := dup.First(&existing).Error; err == nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Album name already exists"})
+				return
+			}
+			album.Name = name
+		}
 	}
-	album.Description = req.Description
+	if req.Description != nil {
+		album.Description = *req.Description
+	}
 	if err := h.db().Save(&album).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update album"})
 		return
@@ -179,11 +215,13 @@ func (h StorageHandler) DeleteAlbum(c *gin.Context) {
 	}
 
 	var images []models.Image
-	_ = h.db().Where("album_id = ?", id).Find(&images).Error
-	for _, img := range images {
-		_ = os.Remove(filepath.Join(h.UploadDir, img.Path))
+	if err := h.db().Where("album_id = ?", id).Find(&images).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load images"})
+		return
 	}
 
+	// 先提交数据库事务，成功后再删除磁盘文件。
+	// 顺序反过来时，一旦事务失败，记录仍然存在而文件已经丢失
 	if err := h.db().Transaction(func(tx *gorm.DB) error {
 		if err := tx.Where("album_id = ?", id).Delete(&models.Image{}).Error; err != nil {
 			return err
@@ -200,6 +238,12 @@ func (h StorageHandler) DeleteAlbum(c *gin.Context) {
 		return
 	}
 
+	// 事务提交成功后清理磁盘文件与缩略图（尽力而为，失败仅记录日志）
+	for _, img := range images {
+		_ = os.Remove(filepath.Join(h.UploadDir, img.Path))
+		_ = os.Remove(thumbPath(h.UploadDir, img.Filename))
+	}
+
 	c.JSON(http.StatusOK, gin.H{"message": "Album deleted"})
 }
 
@@ -210,14 +254,21 @@ type createCollectionRequest struct {
 
 func (h StorageHandler) CreateCollection(c *gin.Context) {
 	var req createCollectionRequest
-	if err := c.ShouldBindJSON(&req); err != nil || strings.TrimSpace(req.Name) == "" {
+	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
+		return
+	}
+	req.Name = strings.TrimSpace(req.Name)
+	if msg := validateName(req.Name); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 		return
 	}
 	var existing models.Collection
 	// 同一创建者内名称唯一（管理员全局唯一），不同用户可使用同名收藏集
 	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
 	userID, _ := userIDAny.(uint32)
+	nameCheckMu.Lock()
+	defer nameCheckMu.Unlock()
 	dup := h.db().Where("name = ?", req.Name)
 	if role := middleware.CtxRole(c); role != "admin" {
 		dup = dup.Where("created_by = ?", userID)
@@ -324,9 +375,10 @@ func (h StorageHandler) GetCollection(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// updateCollectionRequest 未提供的字段保持原值（指针为 nil 表示不修改）
 type updateCollectionRequest struct {
-	Name        string `json:"name"`
-	Description string `json:"description"`
+	Name        *string `json:"name"`
+	Description *string `json:"description"`
 }
 
 type updateImageRequest struct {
@@ -357,20 +409,29 @@ func (h StorageHandler) UpdateCollection(c *gin.Context) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
-	if req.Name != "" && req.Name != col.Name {
-		// 同一创建者内查重（排除自身）
-		var existing models.Collection
-		dup := h.db().Where("name = ? AND id <> ?", req.Name, col.ID)
-		if role != "admin" {
-			dup = dup.Where("created_by = ?", userID)
-		}
-		if err := dup.First(&existing).Error; err == nil {
-			c.JSON(http.StatusBadRequest, gin.H{"error": "Collection name already exists"})
+	if req.Name != nil {
+		name := strings.TrimSpace(*req.Name)
+		if msg := validateName(name); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
 			return
 		}
-		col.Name = req.Name
+		if name != col.Name {
+			// 同一创建者内查重（排除自身）
+			var existing models.Collection
+			dup := h.db().Where("name = ? AND id <> ?", name, col.ID)
+			if role != "admin" {
+				dup = dup.Where("created_by = ?", userID)
+			}
+			if err := dup.First(&existing).Error; err == nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Collection name already exists"})
+				return
+			}
+			col.Name = name
+		}
 	}
-	col.Description = req.Description
+	if req.Description != nil {
+		col.Description = *req.Description
+	}
 	if err := h.db().Save(&col).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update collection"})
 		return
@@ -412,6 +473,47 @@ func (h StorageHandler) DeleteCollection(c *gin.Context) {
 		return
 	}
 	c.JSON(http.StatusOK, gin.H{"message": "Collection deleted"})
+}
+
+// RemoveFromCollection DELETE /collections/:id/items/:type/:itemId
+// 将相册或子合集从合集中移除；被移除的条目本身不会被删除
+func (h StorageHandler) RemoveFromCollection(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	itemID, ok := parseUintParam(c, "itemId")
+	if !ok {
+		return
+	}
+	itemType := c.Param("type")
+	if itemType != "album" && itemType != "collection" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid item type"})
+		return
+	}
+
+	var col models.Collection
+	if err := h.db().First(&col, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
+		return
+	}
+	userID, role, _ := middleware.CtxUser(c)
+	if !collectionVisible(role, userID, col) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+		return
+	}
+
+	res := h.db().Where("collection_id = ? AND item_type = ? AND item_id = ?", id, itemType, itemID).
+		Delete(&models.CollectionItem{})
+	if res.Error != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to remove item"})
+		return
+	}
+	if res.RowsAffected == 0 {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Item not in collection"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "Removed from collection"})
 }
 
 type addToCollectionRequest struct {
@@ -584,10 +686,11 @@ func (h StorageHandler) GetRandomFromCollection(c *gin.Context) {
 
 	var image models.Image
 	q := h.db().Where("album_id IN ?", albumIDs)
-	dialect := strings.ToLower(h.DBDriver)
-	if dialect == "postgres" || dialect == "pg" || dialect == "postgresql" {
+	// 驱动名取自当前连接：通过安装向导切换数据库类型后，处理器构造时的配置已经过期
+	switch strings.ToLower(h.db().Dialector.Name()) {
+	case "postgres":
 		q = q.Order("RANDOM()")
-	} else {
+	default:
 		q = q.Order("RAND()")
 	}
 	if err := q.First(&image).Error; err != nil {
@@ -682,22 +785,36 @@ func (h StorageHandler) UploadImages(c *gin.Context) {
 	failedFiles := make([]gin.H, 0)
 	var firstFilename string
 	for _, file := range files {
-		if ok := isAllowedMime(file); !ok {
+		// 类型以文件内容为准；存储扩展名取自探测结果，不沿用上传时的原始扩展名
+		mimeType, ext, ok := detectImageType(file)
+		if !ok {
 			failedFiles = append(failedFiles, gin.H{"filename": file.Filename, "error": "Invalid file type. Only JPEG, PNG, GIF, and WebP are allowed."})
 			continue
 		}
-		filename := uniqueFilename(h.UploadDir, file.Filename)
+		filename := uniqueFilename(h.UploadDir, ext)
 		dst := filepath.Join(h.UploadDir, filename)
 		if err := c.SaveUploadedFile(file, dst); err != nil {
 			failedFiles = append(failedFiles, gin.H{"filename": file.Filename, "error": "Failed to save file"})
 			continue
 		}
+		// 默认移除图片内的拍摄时间、设备、位置等元数据；KEEP_IMAGE_METADATA=true 时保留
+		if !h.KeepImageMetadata {
+			if err := stripImageMetadata(dst); err != nil {
+				log.Printf("WARN: failed to strip metadata from %s: %v", filename, err)
+			}
+		}
+		size := file.Size
+		if fi, statErr := os.Stat(dst); statErr == nil {
+			size = fi.Size()
+		}
+		// 上传时生成缩略图；失败不影响上传，列表页会回退到原图
+		generateThumb(h.UploadDir, filename)
 		img := models.Image{
 			Filename:     filename,
 			OriginalName: file.Filename,
 			Path:         filename,
-			Size:         file.Size,
-			Mimetype:     file.Header.Get("Content-Type"),
+			Size:         size,
+			Mimetype:     mimeType,
 			AlbumID:      albumID,
 			UploadedBy:   &userID,
 		}
@@ -738,6 +855,15 @@ func (h StorageHandler) GetUploadedFile(c *gin.Context) {
 		return
 	}
 
+	// /api/files/thumbs/<文件名> 为缩略图，与原图共用同一条图片记录
+	fullPath := filepath.Join(h.UploadDir, relPath)
+	contentType := "application/octet-stream"
+	recordPath := relPath
+	if original, isThumb := thumbFilename(relPath); isThumb {
+		recordPath = original
+		contentType = "image/jpeg" // 缩略图统一为 JPEG 内容，沿用原文件名
+	}
+
 	// 开启 FILES_REQUIRE_AUTH 后，文件访问须携带有效令牌（Header 或 cookie），
 	// 且普通用户只能读取自己可见的图片
 	if h.FilesRequireAuth {
@@ -747,7 +873,7 @@ func (h StorageHandler) GetUploadedFile(c *gin.Context) {
 			return
 		}
 		var img models.Image
-		q := h.db().Where("path = ?", relPath)
+		q := h.db().Where("path = ?", recordPath)
 		q = middleware.VisibleImageSubquery(q, userID, role)
 		if err := q.First(&img).Error; err != nil {
 			c.JSON(http.StatusNotFound, gin.H{"error": "File not found"})
@@ -755,13 +881,34 @@ func (h StorageHandler) GetUploadedFile(c *gin.Context) {
 		}
 	}
 
-	fullPath := filepath.Join(h.UploadDir, relPath)
+	if recordPath != relPath {
+		// 缩略图尚不存在（上传时生成失败或为旧图片）：按需补生成，
+		// 并发请求数受限以控制解码内存；无法生成时回退到原图
+		if _, statErr := os.Stat(fullPath); statErr != nil {
+			thumbSem <- struct{}{}
+			generated := generateThumb(h.UploadDir, recordPath)
+			<-thumbSem
+			if !generated {
+				fullPath = filepath.Join(h.UploadDir, recordPath)
+			}
+		}
+	}
+
 	fi, statErr := os.Stat(fullPath)
 	if statErr != nil || fi.IsDir() {
 		c.JSON(http.StatusNotFound, gin.H{"error": "File not found"})
 		return
 	}
 
+	// 响应类型由服务端按存储扩展名指定，不交给浏览器按内容或扩展名猜测。
+	// 白名单以外的扩展名一律按二进制流返回，历史遗留的可疑文件也不会被当作网页执行
+	if ct, ok := imageContentTypes[filepath.Ext(fullPath)]; ok && recordPath == relPath {
+		contentType = ct
+	}
+	c.Header("X-Content-Type-Options", "nosniff")
+	c.Header("Content-Security-Policy", "default-src 'none'")
+	c.Header("Content-Disposition", "inline")
+	c.Header("Content-Type", contentType)
 	c.File(fullPath)
 }
 
@@ -827,12 +974,45 @@ func (h StorageHandler) GetImage(c *gin.Context) {
 	var album models.Album
 	albumErr := h.db().First(&album, "id = ?", img.AlbumID).Error
 	out := imageToJSON(img)
+	// 当前用户能否修改/删除这张图片，前端据此显示操作入口
+	out["can_edit"] = h.canModifyImage(role, userID, img)
 	if albumErr != nil || album.Name == "" {
 		out["album_name"] = nil
 	} else {
 		out["album_name"] = album.Name
 	}
+
+	// 相邻图片：图库按 id 倒序展示，因此"上一张"是 id 更大的那张，"下一张"是 id 更小的那张。
+	// 由服务端计算，相册图片数量超过单页上限时翻页依然正确
+	neighbor := func(cond string, order string) interface{} {
+		var n models.Image
+		nq := h.db().Model(&models.Image{}).Where("album_id = ?", img.AlbumID).Where(cond, id).Order(order)
+		nq = middleware.VisibleImageSubquery(nq, userID, role)
+		if err := nq.First(&n).Error; err != nil {
+			return nil
+		}
+		return n.ID
+	}
+	out["prev_id"] = neighbor("id > ?", "id ASC")
+	out["next_id"] = neighbor("id < ?", "id DESC")
+
 	c.JSON(http.StatusOK, out)
+}
+
+// canModifyImage 判断用户能否修改或删除图片：管理员、上传者，或图片所在相册的创建者
+// 相册主人对自己相册内的图片拥有管理权，即使图片是他人（如管理员）上传的
+func (h StorageHandler) canModifyImage(role string, userID uint32, img models.Image) bool {
+	if role == "admin" {
+		return true
+	}
+	if img.UploadedBy != nil && *img.UploadedBy == userID {
+		return true
+	}
+	var album models.Album
+	if err := h.db().Select("created_by").First(&album, "id = ?", img.AlbumID).Error; err == nil {
+		return albumVisible(role, userID, album)
+	}
+	return false
 }
 
 func (h StorageHandler) UpdateImage(c *gin.Context) {
@@ -866,7 +1046,7 @@ func (h StorageHandler) UpdateImage(c *gin.Context) {
 	role, _ := roleAny.(string)
 	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
 	userID, _ := userIDAny.(uint32)
-	if role != "admin" && (img.UploadedBy == nil || *img.UploadedBy != userID) {
+	if !h.canModifyImage(role, userID, img) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -896,7 +1076,7 @@ func (h StorageHandler) DeleteImage(c *gin.Context) {
 	role, _ := roleAny.(string)
 	userIDAny, _ := c.Get(middleware.ContextUserIDKey)
 	userID, _ := userIDAny.(uint32)
-	if role != "admin" && (img.UploadedBy == nil || *img.UploadedBy != userID) {
+	if !h.canModifyImage(role, userID, img) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -906,6 +1086,7 @@ func (h StorageHandler) DeleteImage(c *gin.Context) {
 		return
 	}
 	_ = os.Remove(filepath.Join(h.UploadDir, img.Path))
+	_ = os.Remove(thumbPath(h.UploadDir, img.Filename))
 
 	var album models.Album
 	if err := h.db().First(&album, "id = ?", img.AlbumID).Error; err == nil {
@@ -948,6 +1129,10 @@ func sanitizeUploadPath(raw string) (string, error) {
 		return "", errors.New("empty path")
 	}
 	if filepath.IsAbs(cleaned) || cleaned == ".." || strings.HasPrefix(cleaned, ".."+string(filepath.Separator)) {
+		return "", errors.New("invalid path")
+	}
+	// 拒绝隐藏文件：上传目录内的锁文件、探针等内部文件不应可经文件接口读取
+	if strings.HasPrefix(filepath.Base(cleaned), ".") {
 		return "", errors.New("invalid path")
 	}
 
@@ -1008,11 +1193,8 @@ func imageToJSON(img models.Image) gin.H {
 	}
 }
 
-func uniqueFilename(uploadDir, original string) string {
-	ext := filepath.Ext(original)
-	if ext == "" {
-		ext = ".bin"
-	}
+// uniqueFilename 生成不重复的存储文件名；扩展名 ext 由服务端按图片类型映射得出
+func uniqueFilename(uploadDir, ext string) string {
 	for {
 		filename := strconv.FormatInt(time.Now().UnixMilli(), 10) + "-" + strconv.Itoa(rand.Intn(1_000_000_000)) + ext
 		if _, err := os.Stat(filepath.Join(uploadDir, filename)); os.IsNotExist(err) {
@@ -1021,24 +1203,36 @@ func uniqueFilename(uploadDir, original string) string {
 	}
 }
 
-func isAllowedMime(file *multipart.FileHeader) bool {
-	ct := file.Header.Get("Content-Type")
-	allowed := map[string]bool{
-		"image/jpeg": true,
-		"image/png":  true,
-		"image/gif":  true,
-		"image/webp": true,
-	}
-	if allowed[ct] {
-		return true
-	}
+// allowedImageTypes 允许上传的图片类型：内容探测出的 MIME → 存储时使用的扩展名
+var allowedImageTypes = map[string]string{
+	"image/jpeg": ".jpg",
+	"image/png":  ".png",
+	"image/gif":  ".gif",
+	"image/webp": ".webp",
+}
+
+// imageContentTypes 下载时按存储扩展名回应的 MIME；不在此表内的扩展名一律按二进制流返回
+var imageContentTypes = map[string]string{
+	".jpg":  "image/jpeg",
+	".jpeg": "image/jpeg",
+	".png":  "image/png",
+	".gif":  "image/gif",
+	".webp": "image/webp",
+}
+
+// detectImageType 读取文件头探测真实图片类型
+//
+// 不信任客户端声明的 Content-Type：它由请求方自行填写，可以伪造。
+// 返回的 ext 用于生成存储文件名，使可执行内容无法带着 HTML 等原始扩展名落盘
+func detectImageType(file *multipart.FileHeader) (mimeType, ext string, ok bool) {
 	f, err := file.Open()
 	if err != nil {
-		return false
+		return "", "", false
 	}
 	defer f.Close()
 	buf := make([]byte, 512)
-	n, _ := f.Read(buf)
-	detected := http.DetectContentType(buf[:n])
-	return allowed[detected]
+	n, _ := io.ReadFull(f, buf)
+	mimeType = http.DetectContentType(buf[:n])
+	ext, ok = allowedImageTypes[mimeType]
+	return mimeType, ext, ok
 }

@@ -65,6 +65,20 @@ export default {
       filesSelected: '{count} 個のファイルを選択中',
       partialUploadFailed: '{count} 個のファイルのアップロードに失敗しました'
     },
+    manage: {
+      deleteAlbum: 'アルバムを削除',
+      confirmDeleteAlbum: 'このアルバム内のすべての画像が完全に削除されます。続行しますか？',
+      albumDeleted: 'アルバムを削除しました',
+      albumDeleteFailed: 'アルバムの削除に失敗しました',
+      deleteCollection: 'コレクションを削除',
+      confirmDeleteCollection: 'このコレクションを削除しますか？中のアルバムとサブコレクションは削除されません。',
+      collectionDeleted: 'コレクションを削除しました',
+      collectionDeleteFailed: 'コレクションの削除に失敗しました',
+      removeFromCollection: 'コレクションから除外',
+      removeConfirm: 'この項目をコレクションから除外しますか？',
+      removeSuccess: 'コレクションから除外しました',
+      removeFailed: '除外に失敗しました'
+    },
     image: {
       details: '画像詳細',
       filename: 'ファイル名',

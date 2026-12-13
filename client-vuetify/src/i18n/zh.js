@@ -65,6 +65,20 @@ export default {
       filesSelected: '已选择 {count} 个文件',
       partialUploadFailed: '{count} 个文件上传失败'
     },
+    manage: {
+      deleteAlbum: '删除相册',
+      confirmDeleteAlbum: '删除后该相册内的全部图片将被永久删除，确定继续吗？',
+      albumDeleted: '相册已删除',
+      albumDeleteFailed: '删除相册失败',
+      deleteCollection: '删除合集',
+      confirmDeleteCollection: '确定要删除该合集吗？其中的相册和子合集不会被删除。',
+      collectionDeleted: '合集已删除',
+      collectionDeleteFailed: '删除合集失败',
+      removeFromCollection: '从合集移除',
+      removeConfirm: '确定要将该项从合集中移除吗？',
+      removeSuccess: '已从合集移除',
+      removeFailed: '移除失败'
+    },
     image: {
       details: '图片详情',
       filename: '文件名',

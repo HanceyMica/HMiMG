@@ -6,6 +6,7 @@
         <v-list-item prepend-icon="mdi-home" to="/" :title="$t('common.home')" @click="drawer = false"></v-list-item>
         <v-list-item prepend-icon="mdi-image-multiple" to="/library" :title="$t('common.library')" @click="drawer = false"></v-list-item>
         <v-list-item v-if="isAdmin" prepend-icon="mdi-shield-check" to="/admin" :title="$t('common.admin')" @click="drawer = false"></v-list-item>
+        <v-list-item v-if="user" prepend-icon="mdi-account-cog" to="/account" :title="$t('admin.accountSettings')" @click="drawer = false"></v-list-item>
         <v-list-item prepend-icon="mdi-information" to="/about" :title="$t('common.about')" @click="drawer = false"></v-list-item>
       </v-list>
       <v-divider></v-divider>
@@ -44,6 +45,7 @@
           <v-btn to="/" variant="text" class="text-none mx-1" :active="route.path === '/'">{{ $t('common.home') }}</v-btn>
           <v-btn to="/library" variant="text" class="text-none mx-1" :active="route.path.startsWith('/library') || route.path.startsWith('/album') || route.path.startsWith('/collection') || route.path.startsWith('/image')">{{ $t('common.library') }}</v-btn>
           <v-btn v-if="isAdmin" to="/admin" variant="text" class="text-none mx-1" :active="route.path.startsWith('/admin')">{{ $t('common.admin') }}</v-btn>
+          <v-btn v-if="user" to="/account" variant="text" class="text-none mx-1" :active="route.path.startsWith('/account')">{{ $t('admin.accountSettings') }}</v-btn>
           <v-btn to="/about" variant="text" class="text-none mx-1" :active="route.path.startsWith('/about')">{{ $t('common.about') }}</v-btn>
         </div>
 
@@ -180,6 +182,7 @@ const pageTitle = computed(() => {
   else if (path.startsWith('/album/')) pageName = t('common.album')
   else if (path.startsWith('/collection/')) pageName = t('common.collection')
   else if (path === '/admin') pageName = t('common.admin')
+  else if (path === '/account') pageName = t('admin.accountSettings')
   else if (path === '/about') pageName = t('common.about')
   else if (path === '/login') pageName = t('login.title')
   else if (path.startsWith('/image/')) pageName = t('image.details')

@@ -32,6 +32,14 @@ services:
       - DB_NAME=hmimg_db
       - JWT_SECRET=${JWT_SECRET:?JWT_SECRET is required, use a long random string}
       - PORT=9108
+      # 以下选项可在同目录的 .env 中调整（不设置则使用服务端默认值）
+      - GIN_MODE=release
+      - CORS_ORIGINS=${CORS_ORIGINS:-}
+      - FILES_REQUIRE_AUTH=${FILES_REQUIRE_AUTH:-false}
+      - KEEP_IMAGE_METADATA=${KEEP_IMAGE_METADATA:-false}
+      - TRUST_PROXY=${TRUST_PROXY:-false}
+      - ALLOW_REINSTALL=${ALLOW_REINSTALL:-false}
+      - MAX_UPLOAD_BYTES=${MAX_UPLOAD_BYTES:-209715200}
     ports:
       - "9108:9108"
     volumes:
@@ -44,7 +52,8 @@ services:
       args:
         VITE_API_URL: ${VITE_API_URL:-http://localhost:9108/api}
     depends_on:
-      - server
+      server:
+        condition: service_healthy
     ports:
       - "9109:80"
     restart: unless-stopped

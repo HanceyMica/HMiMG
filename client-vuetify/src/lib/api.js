@@ -33,6 +33,13 @@ api.interceptors.response.use(
   }
 )
 
+// 文件接口的基础地址；相对路径补全为绝对 URL（分享外链需要完整域名）
+const filesBaseUrl = () => {
+  const base = apiBaseUrl.replace(/\/$/, '')
+  const absBase = base.startsWith('/') ? window.location.origin + base : base
+  return `${absBase}/files`
+}
+
 export const buildUploadedFileUrl = (path) => {
   const normalizedPath = String(path || '')
     .split('/')
@@ -42,11 +49,15 @@ export const buildUploadedFileUrl = (path) => {
 
   if (!normalizedPath) return ''
 
-  const base = apiBaseUrl.replace(/\/$/, '')
-  // 相对路径补全为绝对 URL（分享外链需要完整域名）
-  const absBase = base.startsWith('/') ? window.location.origin + base : base
+  return `${filesBaseUrl()}/${normalizedPath}`
+}
 
-  return `${absBase}/files/${normalizedPath}`
+// 缩略图地址（长边 800 像素，用于列表页；服务端未生成缩略图时返回原图）
+export const buildThumbUrl = (path) => {
+  const filename = String(path || '').split('/').filter(Boolean).pop()
+  if (!filename) return ''
+
+  return `${filesBaseUrl()}/thumbs/${encodeURIComponent(filename)}`
 }
 
 export default api

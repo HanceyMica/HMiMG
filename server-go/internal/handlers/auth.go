@@ -29,7 +29,7 @@ type AuthHandler struct {
 	// UploadDir 上传目录绝对路径，删除用户时用于清理其名下图片文件
 	UploadDir string
 
-	// loginLockout 登录失败锁定器：同一账号连续失败 5 次锁定 15 分钟
+	// loginLockout 登录失败锁定器：同一账号自同一来源地址连续失败 5 次锁定 15 分钟
 	loginLockout *ratelimit.Lockout
 }
 
@@ -75,8 +75,9 @@ func (h AuthHandler) Login(c *gin.Context) {
 		return
 	}
 
-	// 账号维度锁定：连续失败后临时锁定，防止针对性暴力破解
-	accountKey := "account:" + req.Username
+	// 登录失败锁定：同一账号从同一来源地址连续失败 5 次锁定 15 分钟。
+	// 锁定键包含来源地址：只按账号计数时，任何人都能靠反复输错密码把包括管理员在内的账号锁死
+	accountKey := "account:" + req.Username + "|" + c.ClientIP()
 	if remain := h.loginLockout.Locked(accountKey); remain > 0 {
 		c.JSON(http.StatusTooManyRequests, gin.H{
 			"error":       "Account temporarily locked due to repeated failed logins",
@@ -470,6 +471,7 @@ func (h AuthHandler) DeleteUser(c *gin.Context) {
 	// 事务提交成功后清理磁盘文件（尽力而为，失败仅跳过）
 	for _, p := range imagePaths {
 		_ = os.Remove(filepath.Join(h.UploadDir, p))
+		_ = os.Remove(thumbPath(h.UploadDir, filepath.Base(p)))
 	}
 
 	c.JSON(http.StatusOK, gin.H{"message": "User deleted"})

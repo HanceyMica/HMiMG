@@ -184,37 +184,7 @@
 
       <!-- Account Settings -->
       <v-window-item value="account">
-        <v-card border flat class="pa-6 rounded-lg max-w-800 mx-auto">
-          <v-form @submit.prevent="handleUpdateProfile">
-            <v-row>
-              <v-col cols="12" md="6">
-                <v-text-field v-model="profile.username" :label="$t('login.username')" variant="outlined" density="comfortable" prepend-inner-icon="mdi-account"></v-text-field>
-              </v-col>
-              <v-col cols="12" md="6">
-                <v-text-field v-model="profile.email" :label="$t('login.email')" variant="outlined" density="comfortable" prepend-inner-icon="mdi-email"></v-text-field>
-              </v-col>
-              <v-col cols="12">
-                <v-text-field v-model="profile.phone" :label="$t('login.phone')" variant="outlined" density="comfortable" prepend-inner-icon="mdi-phone"></v-text-field>
-              </v-col>
-            </v-row>
-            
-            <v-divider class="my-6"></v-divider>
-            <div class="text-subtitle-1 font-weight-bold mb-4">{{ $t('admin.passwordHelp') }}</div>
-            
-            <v-row>
-              <v-col cols="12">
-                <v-text-field v-model="profile.oldPassword" :label="$t('admin.oldPassword')" type="password" variant="outlined" density="comfortable" prepend-inner-icon="mdi-lock-reset"></v-text-field>
-              </v-col>
-              <v-col cols="12" md="6">
-                <v-text-field v-model="profile.password" :label="$t('admin.newPassword')" type="password" variant="outlined" density="comfortable" prepend-inner-icon="mdi-lock-plus"></v-text-field>
-              </v-col>
-              <v-col cols="12" md="6">
-                <v-text-field v-model="profile.confirmPassword" :label="$t('admin.confirmPassword')" type="password" variant="outlined" density="comfortable" prepend-inner-icon="mdi-lock-check"></v-text-field>
-              </v-col>
-            </v-row>
-            <v-btn type="submit" color="primary" class="mt-6 px-8" size="large">{{ $t('admin.updateProfile') }}</v-btn>
-          </v-form>
-        </v-card>
+        <ProfileForm @notify="showNotify" />
       </v-window-item>
     </v-window>
 
@@ -242,12 +212,11 @@ import { ref, reactive, computed, onMounted } from 'vue'
 import api from '@/lib/api'
 import { useUserStore } from '@/store/user'
 import { useSettingsStore } from '@/store/settings'
-import { useRouter } from 'vue-router'
+import ProfileForm from '@/components/ProfileForm.vue'
 import { useI18n } from 'vue-i18n'
 
 const userStore = useUserStore()
 const settingsStore = useSettingsStore()
-const router = useRouter()
 const { t } = useI18n()
 
 const activeTab = ref('system')
@@ -330,15 +299,6 @@ const handleDeleteUser = async (user) => {
   }
 }
 
-const profile = reactive({
-  username: userStore.user?.username || '',
-  email: userStore.user?.email || '',
-  phone: userStore.user?.phone || '',
-  oldPassword: '',
-  password: '',
-  confirmPassword: ''
-})
-
 const fetchData = async () => {
   try {
     const [settRes, albRes, colRes] = await Promise.all([
@@ -348,6 +308,7 @@ const fetchData = async () => {
     ])
     Object.assign(settings, {
       ...settRes.data,
+      max_users: Number(settRes.data.max_users),
       allow_registration: settRes.data.allow_registration === 'true'
     })
     albums.value = albRes.data
@@ -365,9 +326,12 @@ onMounted(() => {
 const handleUpdateSettings = async () => {
   savingSettings.value = true
   try {
+    // 按接口约定的类型提交：数值、布尔值不经过字符串转换
     await api.put('/settings', {
-      ...settings,
-      allow_registration: String(settings.allow_registration)
+      website_title: settings.website_title,
+      max_users: Number(settings.max_users),
+      allow_registration: Boolean(settings.allow_registration),
+      default_language: settings.default_language
     })
     await settingsStore.fetchPublicSettings()
     showNotify(t('admin.settingsUpdated'))
@@ -414,31 +378,7 @@ const handleAddToCollection = async () => {
     showNotify(e.response?.data?.error || t('admin.failedAdd'), 'error')
   }
 }
-
-const handleUpdateProfile = async () => {
-  if (profile.password && profile.password !== profile.confirmPassword) {
-    showNotify(t('admin.passwordMismatch'), 'error')
-    return
-  }
-  try {
-    const res = await api.put('/admin/update', profile)
-    if (res.data.passwordChanged) {
-      showNotify(t('admin.changePasswordSuccess'))
-      setTimeout(() => {
-        userStore.logout()
-        router.push('/login')
-      }, 2000)
-    } else {
-      showNotify(t('admin.profileUpdated'))
-    }
-  } catch (e) {
-    showNotify(e.response?.data?.error || t('admin.profileFailed'), 'error')
-  }
-}
 </script>
 
 <style scoped>
-.max-w-800 {
-  max-width: 800px;
-}
 </style>

@@ -17,6 +17,17 @@ import (
 	"github.com/gin-gonic/gin"
 )
 
+// securityHeaders 为全部响应补充基础安全响应头
+// 单服务部署时前端页面也由本服务提供，所以在此统一设置，不依赖反向代理
+func securityHeaders() gin.HandlerFunc {
+	return func(c *gin.Context) {
+		c.Header("X-Content-Type-Options", "nosniff")
+		c.Header("X-Frame-Options", "DENY")
+		c.Header("Referrer-Policy", "strict-origin-when-cross-origin")
+		c.Next()
+	}
+}
+
 // corsConfig 根据配置构建 CORS 规则
 // 默认仅放行本地开发来源；CORS_ORIGINS 支持逗号分隔白名单，"*" 表示放行全部（不推荐）
 func corsConfig(cfg config.Config) cors.Config {
@@ -41,6 +52,7 @@ func corsConfig(cfg config.Config) cors.Config {
 func NewRouter(cfg config.Config) *gin.Engine {
 	r := gin.New()
 	r.Use(gin.Recovery())
+	r.Use(securityHeaders())
 
 	// 未部署于可信反向代理之后时，不信任 X-Forwarded-* 头，
 	// ClientIP 直接取自 TCP 远端地址，防止限流被伪造头绕过
@@ -56,7 +68,10 @@ func NewRouter(cfg config.Config) *gin.Engine {
 	loginIPLimiter := ratelimit.NewFixedWindow(10, 5*time.Minute)
 
 	installHandler := handlers.InstallHandler{Cfg: cfg}
+	// 安装接口限流：每 IP 每 5 分钟最多 30 次请求，限制未安装窗口期内的连接探测
+	installLimiter := ratelimit.NewFixedWindow(30, 5*time.Minute)
 	install := r.Group("/api/install")
+	install.Use(middleware.IPRateLimit(installLimiter))
 	{
 		install.GET("/status", installHandler.Status)
 		install.POST("/database", installHandler.Database)
@@ -70,10 +85,10 @@ func NewRouter(cfg config.Config) *gin.Engine {
 		authHandler := handlers.NewAuthHandler(cfg)
 		settingsHandler := handlers.SettingsHandler{}
 		storageHandler := handlers.StorageHandler{
-			Cfg:              cfg,
-			DBDriver:         cfg.DBDriver,
-			UploadDir:        cfg.UploadDir,
-			FilesRequireAuth: cfg.FilesRequireAuth,
+			Cfg:               cfg,
+			UploadDir:         cfg.UploadDir,
+			FilesRequireAuth:  cfg.FilesRequireAuth,
+			KeepImageMetadata: cfg.KeepImageMetadata,
 		}
 
 		api.POST("/login", middleware.IPRateLimit(loginIPLimiter), authHandler.Login)
@@ -106,6 +121,8 @@ func NewRouter(cfg config.Config) *gin.Engine {
 			protected.GET("/collections/:id/random", storageHandler.GetRandomFromCollection)
 			protected.PUT("/collections/:id", storageHandler.UpdateCollection)
 			protected.DELETE("/collections/:id", storageHandler.DeleteCollection)
+			// 从合集中移除条目（不删除条目本身）
+			protected.DELETE("/collections/:id/items/:type/:itemId", storageHandler.RemoveFromCollection)
 			protected.POST("/collections/add", storageHandler.AddToCollection)
 
 			protected.POST("/upload", middleware.MaxBody(cfg.MaxUploadBytes), storageHandler.UploadImages)
@@ -169,9 +186,10 @@ func serveStatic(c *gin.Context, dir, urlPath string) bool {
 
 // requireInstalled 未安装时拦截全部业务接口
 // 安装向导完成（dbstate.SetInstalled）后同进程立即放行，无需重启
+// 数据库连接不可用时同样拦截，避免处理器在空连接上触发异常
 func requireInstalled() gin.HandlerFunc {
 	return func(c *gin.Context) {
-		if !dbstate.Installed() {
+		if !dbstate.Installed() || dbstate.DB() == nil {
 			c.AbortWithStatusJSON(http.StatusServiceUnavailable, gin.H{"error": "Not installed"})
 			return
 		}

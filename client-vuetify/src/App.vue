@@ -289,14 +289,14 @@ html.scrolling {
 /* 浅色模式下的背景设置 */
 body.light-mode {
   /* 使用浅色模式的slogan图片作为背景 */
-  background-image: url('/images/slogan_light.png') !important;
+  background-image: url('/images/slogan_light.jpg') !important;
   background-color: #f0f2f5 !important;
 }
 
 /* 深色模式下的背景设置 */
 body.dark-mode {
   /* 使用深色模式的slogan图片作为背景 */
-  background-image: url('/images/slogan_dark.png') !important;
+  background-image: url('/images/slogan_dark.jpg') !important;
   background-color: #000000 !important;
 }
 

@@ -65,6 +65,20 @@ export default {
       filesSelected: '{count} files selected',
       partialUploadFailed: '{count} file(s) failed to upload'
     },
+    manage: {
+      deleteAlbum: 'Delete album',
+      confirmDeleteAlbum: 'All images in this album will be permanently deleted. Continue?',
+      albumDeleted: 'Album deleted',
+      albumDeleteFailed: 'Failed to delete album',
+      deleteCollection: 'Delete collection',
+      confirmDeleteCollection: 'Delete this collection? The albums and sub-collections inside are kept.',
+      collectionDeleted: 'Collection deleted',
+      collectionDeleteFailed: 'Failed to delete collection',
+      removeFromCollection: 'Remove from collection',
+      removeConfirm: 'Remove this item from the collection?',
+      removeSuccess: 'Removed from collection',
+      removeFailed: 'Failed to remove'
+    },
     image: {
       details: 'Image Details',
       filename: 'Filename',
