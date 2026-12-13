@@ -47,6 +47,10 @@ type Config struct {
 	// 设为 * 表示放行全部来源（不推荐）；未配置时默认仅放行本地开发端口
 	CORSOrigins []string
 
+	// FilesRequireAuth 开启后 /api/files/* 需要有效令牌且校验归属（FILES_REQUIRE_AUTH）
+	// 默认关闭以兼容外链分享场景；需要严格隐私时开启
+	FilesRequireAuth bool
+
 	// FrontendDir 前端静态文件目录（前后端不分离部署），为空时后端不托管前端
 	FrontendDir string
 
@@ -146,6 +150,7 @@ func Load() (Config, error) {
 		UploadDir:      uploadDir,
 		MaxUploadBytes: getInt64("MAX_UPLOAD_BYTES", 200<<20),
 		CORSOrigins:    getCORSOrigins(),
+		FilesRequireAuth: getBool("FILES_REQUIRE_AUTH", false),
 		FrontendDir:    frontendDir,
 		TrustProxy:     trustProxy,
 	}, nil

@@ -69,13 +69,19 @@ func NewRouter(cfg config.Config) *gin.Engine {
 	{
 		authHandler := handlers.NewAuthHandler(cfg)
 		settingsHandler := handlers.SettingsHandler{}
-		storageHandler := handlers.StorageHandler{Cfg: cfg, DBDriver: cfg.DBDriver, UploadDir: cfg.UploadDir}
+		storageHandler := handlers.StorageHandler{
+			Cfg:              cfg,
+			DBDriver:         cfg.DBDriver,
+			UploadDir:        cfg.UploadDir,
+			FilesRequireAuth: cfg.FilesRequireAuth,
+		}
 
 		api.POST("/login", middleware.IPRateLimit(loginIPLimiter), authHandler.Login)
 		api.POST("/register", authHandler.Register)
 
 		api.GET("/settings/public", settingsHandler.GetPublic)
-		api.GET("/files/*path", storageHandler.GetUploadedFile)
+		// 文件路由挂可选认证：FILES_REQUIRE_AUTH 开启时按归属校验
+		api.GET("/files/*path", middleware.OptionalAuth(cfg), storageHandler.GetUploadedFile)
 
 		protected := api.Group("")
 		protected.Use(middleware.RequireAuth(cfg))

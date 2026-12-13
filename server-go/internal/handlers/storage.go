@@ -27,6 +27,9 @@ type StorageHandler struct {
 	Cfg       config.Config
 	DBDriver  string
 	UploadDir string
+
+	// FilesRequireAuth 开启后 /api/files/* 需要有效令牌且校验归属（FILES_REQUIRE_AUTH）
+	FilesRequireAuth bool
 }
 
 // db 获取当前数据库连接（来自 dbstate）
@@ -61,8 +64,13 @@ func (h StorageHandler) CreateAlbum(c *gin.Context) {
 }
 
 func (h StorageHandler) GetAlbums(c *gin.Context) {
+	userID, role, _ := middleware.CtxUser(c)
+	q := h.db().Model(&models.Album{})
+	if role != "admin" {
+		q = q.Where("created_by = ?", userID)
+	}
 	var albums []models.Album
-	if err := h.db().Order("id DESC").Find(&albums).Error; err != nil {
+	if err := q.Order("id DESC").Find(&albums).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load albums"})
 		return
 	}
@@ -73,13 +81,23 @@ func (h StorageHandler) GetAlbums(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// albumVisible 判断相册对当前用户是否可见（创建者本人或管理员）
+func albumVisible(role string, userID uint32, a models.Album) bool {
+	return role == "admin" || (a.CreatedBy != nil && *a.CreatedBy == userID)
+}
+
 func (h StorageHandler) GetAlbum(c *gin.Context) {
 	id, ok := parseUintParam(c, "id")
 	if !ok {
 		return
 	}
+	userID, role, _ := middleware.CtxUser(c)
 	var album models.Album
 	if err := h.db().First(&album, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
+		return
+	}
+	if !albumVisible(role, userID, album) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
 		return
 	}
@@ -201,8 +219,13 @@ func (h StorageHandler) CreateCollection(c *gin.Context) {
 }
 
 func (h StorageHandler) GetCollections(c *gin.Context) {
+	userID, role, _ := middleware.CtxUser(c)
+	q := h.db().Model(&models.Collection{})
+	if role != "admin" {
+		q = q.Where("created_by = ?", userID)
+	}
 	var cols []models.Collection
-	if err := h.db().Order("id DESC").Find(&cols).Error; err != nil {
+	if err := q.Order("id DESC").Find(&cols).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load collections"})
 		return
 	}
@@ -213,13 +236,23 @@ func (h StorageHandler) GetCollections(c *gin.Context) {
 	c.JSON(http.StatusOK, out)
 }
 
+// collectionVisible 判断收藏集对当前用户是否可见（创建者本人或管理员）
+func collectionVisible(role string, userID uint32, col models.Collection) bool {
+	return role == "admin" || (col.CreatedBy != nil && *col.CreatedBy == userID)
+}
+
 func (h StorageHandler) GetCollection(c *gin.Context) {
 	id, ok := parseUintParam(c, "id")
 	if !ok {
 		return
 	}
+	userID, role, _ := middleware.CtxUser(c)
 	var col models.Collection
 	if err := h.db().First(&col, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
+		return
+	}
+	if !collectionVisible(role, userID, col) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
 		return
 	}
@@ -239,7 +272,12 @@ func (h StorageHandler) GetCollection(c *gin.Context) {
 		}
 		if itemType == "album" {
 			var albums []models.Album
-			_ = h.db().Where("id IN ?", ids).Find(&albums).Error
+			// 子相册过滤为当前用户可见的部分，避免越权感知他人相册存在
+			sub := h.db().Where("id IN ?", ids)
+			if role != "admin" {
+				sub = sub.Where("created_by = ?", userID)
+			}
+			_ = sub.Find(&albums).Error
 			for _, a := range albums {
 				j := albumToJSON(a)
 				j["type"] = "album"
@@ -247,7 +285,11 @@ func (h StorageHandler) GetCollection(c *gin.Context) {
 			}
 		} else if itemType == "collection" {
 			var cols2 []models.Collection
-			_ = h.db().Where("id IN ?", ids).Find(&cols2).Error
+			sub := h.db().Where("id IN ?", ids)
+			if role != "admin" {
+				sub = sub.Where("created_by = ?", userID)
+			}
+			_ = sub.Find(&cols2).Error
 			for _, c2 := range cols2 {
 				j := collectionToJSON(c2)
 				j["type"] = "collection"
@@ -457,6 +499,11 @@ func (h StorageHandler) GetRandomFromCollection(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
 		return
 	}
+	userID, role, _ := middleware.CtxUser(c)
+	if !collectionVisible(role, userID, col) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
+		return
+	}
 
 	albumIDs, err := h.getAlbumIDsFromCollection(id, map[uint32]bool{})
 	if err != nil {
@@ -532,6 +579,12 @@ func (h StorageHandler) UploadImages(c *gin.Context) {
 	var album models.Album
 	if err := h.db().First(&album, "id = ?", albumID).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
+		return
+	}
+	// 归属校验：普通用户只能上传到自己创建的相册
+	uploaderID, uploaderRole, _ := middleware.CtxUser(c)
+	if !albumVisible(uploaderRole, uploaderID, album) {
+		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
 
@@ -616,6 +669,23 @@ func (h StorageHandler) GetUploadedFile(c *gin.Context) {
 		return
 	}
 
+	// 开启 FILES_REQUIRE_AUTH 后，文件访问须携带有效令牌（Header 或 cookie），
+	// 且普通用户只能读取自己可见的图片
+	if h.FilesRequireAuth {
+		userID, role, ok := middleware.CtxUser(c)
+		if !ok {
+			c.JSON(http.StatusUnauthorized, gin.H{"error": "Unauthorized"})
+			return
+		}
+		var img models.Image
+		q := h.db().Where("path = ?", relPath)
+		q = middleware.VisibleImageSubquery(q, userID, role)
+		if err := q.First(&img).Error; err != nil {
+			c.JSON(http.StatusNotFound, gin.H{"error": "File not found"})
+			return
+		}
+	}
+
 	fullPath := filepath.Join(h.UploadDir, relPath)
 	fi, statErr := os.Stat(fullPath)
 	if statErr != nil || fi.IsDir() {
@@ -627,11 +697,12 @@ func (h StorageHandler) GetUploadedFile(c *gin.Context) {
 }
 
 func (h StorageHandler) GetImages(c *gin.Context) {
-	albumIDStr := c.Query("albumId")
+	userID, role, _ := middleware.CtxUser(c)
 	q := h.db().Model(&models.Image{}).Order("id DESC")
-	if albumIDStr != "" {
-		albumID64, err := strconv.ParseUint(albumIDStr, 10, 32)
-		if err == nil {
+	// 数据隔离：普通用户仅可见自己上传或自己相册内的图片
+	q = middleware.VisibleImageSubquery(q, userID, role)
+	if albumIDStr := c.Query("albumId"); albumIDStr != "" {
+		if albumID64, err := strconv.ParseUint(albumIDStr, 10, 32); err == nil {
 			q = q.Where("album_id = ?", uint32(albumID64))
 		}
 	}
@@ -675,8 +746,12 @@ func (h StorageHandler) GetImage(c *gin.Context) {
 	if !ok {
 		return
 	}
+	userID, role, _ := middleware.CtxUser(c)
 	var img models.Image
-	if err := h.db().Order("id DESC").First(&img, "id = ?", id).Error; err != nil {
+	// 数据隔离：普通用户仅能获取自己可见的图片
+	q := h.db().Order("id DESC").Where("id = ?", id)
+	q = middleware.VisibleImageSubquery(q, userID, role)
+	if err := q.First(&img).Error; err != nil {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Image not found"})
 		return
 	}

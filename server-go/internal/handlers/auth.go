@@ -3,7 +3,11 @@ package handlers
 import (
 	"errors"
 	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
 	"strconv"
+	"strings"
 	"time"
 
 	"hmimg-server-go/internal/auth"
@@ -22,14 +26,37 @@ import (
 type AuthHandler struct {
 	Cfg config.Config
 
+	// UploadDir 上传目录绝对路径，删除用户时用于清理其名下图片文件
+	UploadDir string
+
 	// loginLockout 登录失败锁定器：同一账号连续失败 5 次锁定 15 分钟
 	loginLockout *ratelimit.Lockout
 }
 
 // NewAuthHandler 构造 AuthHandler 并初始化登录锁定器
 func NewAuthHandler(cfg config.Config) AuthHandler {
-	return AuthHandler{Cfg: cfg, loginLockout: ratelimit.NewLockout(5, 15*time.Minute)}
+	return AuthHandler{Cfg: cfg, UploadDir: cfg.UploadDir, loginLockout: ratelimit.NewLockout(5, 15*time.Minute)}
 }
+
+// emailRe 常见邮箱格式（非严格 RFC，仅拦截明显错误输入）
+var emailRe = regexp.MustCompile(`^[^\s@]+@[^\s@]+\.[^\s@]+$`)
+
+// validateUsername 校验用户名：2-64 个字符，字母/数字/下划线/连字符/中文
+// 返回错误消息，空串表示通过
+func validateUsername(name string) string {
+	if len([]rune(name)) < 2 {
+		return "Username must be at least 2 characters"
+	}
+	if len([]rune(name)) > 64 {
+		return "Username must be at most 64 characters"
+	}
+	if !usernameRe.MatchString(name) {
+		return "Username may only contain letters, digits, underscores, hyphens and CJK characters"
+	}
+	return ""
+}
+
+var usernameRe = regexp.MustCompile(`^[\p{Han}\p{Hiragana}\p{Katakana}a-zA-Z0-9_-]+$`)
 
 // db 获取当前数据库连接（来自 dbstate，安装完成后动态生效）
 func (h AuthHandler) db() *gorm.DB {
@@ -92,6 +119,21 @@ func (h AuthHandler) Register(c *gin.Context) {
 	var req registerRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
+		return
+	}
+	// 输入校验：与安装向导规则保持一致
+	req.Username = strings.TrimSpace(req.Username)
+	if msg := validateUsername(req.Username); msg != "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+		return
+	}
+	if len(req.Password) < 8 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at least 8 characters"})
+		return
+	}
+	req.Email = strings.TrimSpace(req.Email)
+	if req.Email != "" && !emailRe.MatchString(req.Email) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid email address"})
 		return
 	}
 
@@ -192,17 +234,38 @@ func (h AuthHandler) UpdateProfile(c *gin.Context) {
 
 	updates := map[string]interface{}{}
 	if req.Username != nil && *req.Username != "" {
-		updates["username"] = *req.Username
+		newName := strings.TrimSpace(*req.Username)
+		if msg := validateUsername(newName); msg != "" {
+			c.JSON(http.StatusBadRequest, gin.H{"error": msg})
+			return
+		}
+		if newName != user.Username {
+			var existing models.User
+			if err := h.db().First(&existing, "username = ?", newName).Error; err == nil {
+				c.JSON(http.StatusBadRequest, gin.H{"error": "Username taken"})
+				return
+			}
+			updates["username"] = newName
+		}
 	}
 	if req.Email != nil && *req.Email != "" {
-		updates["email"] = *req.Email
+		email := strings.TrimSpace(*req.Email)
+		if !emailRe.MatchString(email) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid email address"})
+			return
+		}
+		updates["email"] = email
 	}
 	if req.Phone != nil && *req.Phone != "" {
-		updates["phone"] = *req.Phone
+		updates["phone"] = strings.TrimSpace(*req.Phone)
 	}
 
 	passwordChanged := false
 	if req.NewPassword != nil && *req.NewPassword != "" {
+		if len(*req.NewPassword) < 8 {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "Password must be at least 8 characters"})
+			return
+		}
 		if req.OldPassword == nil || *req.OldPassword == "" {
 			c.JSON(http.StatusBadRequest, gin.H{"error": "Old password is required to set a new password"})
 			return
@@ -221,6 +284,8 @@ func (h AuthHandler) UpdateProfile(c *gin.Context) {
 			return
 		}
 		updates["password"] = string(hashed)
+		// 递增令牌版本：改密后该用户所有已签发令牌立即失效
+		updates["token_version"] = user.TokenVersion + 1
 		passwordChanged = true
 	}
 
@@ -308,7 +373,9 @@ func (h AuthHandler) UpdateUserRole(c *gin.Context) {
 		}
 	}
 
-	if err := h.db().Model(&models.User{}).Where("id = ?", target.ID).Update("role", req.Role).Error; err != nil {
+	// 更新角色并递增令牌版本：旧令牌携带的角色信息即刻失效
+	if err := h.db().Model(&models.User{}).Where("id = ?", target.ID).
+		Updates(map[string]interface{}{"role": req.Role, "token_version": target.TokenVersion + 1}).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to update role"})
 		return
 	}
@@ -348,10 +415,63 @@ func (h AuthHandler) DeleteUser(c *gin.Context) {
 		}
 	}
 
-	if err := h.db().Delete(&models.User{}, "id = ?", targetID).Error; err != nil {
+	// 级联清理该用户名下的数据：相册及其图片、收藏集，同步删除磁盘文件
+	var albumIDs []uint32
+	if err := h.db().Model(&models.Album{}).Where("created_by = ?", targetID).Pluck("id", &albumIDs).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load user albums"})
+		return
+	}
+	var colIDs []uint32
+	if err := h.db().Model(&models.Collection{}).Where("created_by = ?", targetID).Pluck("id", &colIDs).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load user collections"})
+		return
+	}
+	var imagePaths []string
+	if len(albumIDs) > 0 {
+		if err := h.db().Model(&models.Image{}).Where("album_id IN ?", albumIDs).Pluck("path", &imagePaths).Error; err != nil {
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load user images"})
+			return
+		}
+	}
+
+	delErr := h.db().Transaction(func(tx *gorm.DB) error {
+		if len(albumIDs) > 0 {
+			if err := tx.Where("album_id IN ?", albumIDs).Delete(&models.Image{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", albumIDs).Delete(&models.Album{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("item_type = ? AND item_id IN ?", "album", albumIDs).Delete(&models.CollectionItem{}).Error; err != nil {
+				return err
+			}
+		}
+		if len(colIDs) > 0 {
+			if err := tx.Where("collection_id IN ?", colIDs).Delete(&models.CollectionItem{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("item_type = ? AND item_id IN ?", "collection", colIDs).Delete(&models.CollectionItem{}).Error; err != nil {
+				return err
+			}
+			if err := tx.Where("id IN ?", colIDs).Delete(&models.Collection{}).Error; err != nil {
+				return err
+			}
+		}
+		if err := tx.Delete(&models.User{}, "id = ?", targetID).Error; err != nil {
+			return err
+		}
+		return nil
+	})
+	if delErr != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to delete user"})
 		return
 	}
+
+	// 事务提交成功后清理磁盘文件（尽力而为，失败仅跳过）
+	for _, p := range imagePaths {
+		_ = os.Remove(filepath.Join(h.UploadDir, p))
+	}
+
 	c.JSON(http.StatusOK, gin.H{"message": "User deleted"})
 }
 
