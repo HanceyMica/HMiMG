@@ -5,12 +5,15 @@ import (
 	"fmt"
 	"net"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"time"
 
 	"hmimg-server-go/internal/config"
 
+	"github.com/glebarez/sqlite"
 	mysqlDriver "github.com/go-sql-driver/mysql"
 	"gorm.io/driver/mysql"
 	"gorm.io/driver/postgres"
@@ -25,10 +28,13 @@ const (
 	maxIdleConns   = 10
 	connMaxLife    = 30 * time.Minute
 	connMaxIdle    = 5 * time.Minute
+
+	// SQLite 写入遇到锁时的等待时间；超过后才会向调用方返回 "database is locked"
+	sqliteBusyTimeoutMs = 5000
 )
 
 // Open 根据配置创建并返回 GORM 数据库连接实例
-// 支持 MySQL 和 PostgreSQL 两种数据库驱动
+// 支持 MySQL、PostgreSQL 和 SQLite（单文件，无需数据库服务）三种驱动
 //
 // 连接串不手工拼接：用户名、密码中含 @ : / ? 等字符时，手工拼接会产生无法解析的连接串
 func Open(cfg config.Config) (*gorm.DB, error) {
@@ -44,6 +50,8 @@ func Open(cfg config.Config) (*gorm.DB, error) {
 		gdb, err = gorm.Open(mysql.Open(mysqlDSN(cfg)), gormCfg)
 	case "pg", "postgres", "postgresql":
 		gdb, err = gorm.Open(postgres.Open(postgresDSN(cfg)), gormCfg)
+	case "sqlite", "sqlite3":
+		gdb, err = openSQLite(cfg)
 	default:
 		return nil, fmt.Errorf("unsupported DB_DRIVER: %s", cfg.DBDriver)
 	}
@@ -51,6 +59,37 @@ func Open(cfg config.Config) (*gorm.DB, error) {
 		return nil, err
 	}
 	configurePool(gdb)
+	return gdb, nil
+}
+
+// openSQLite 打开单文件 SQLite 数据库：DB_NAME 即文件路径，父目录不存在时自动创建
+//
+// 纯 Go 驱动（modernc.org/sqlite），不需要 CGO，方便交叉编译出单文件可执行程序。
+// WAL 模式允许读写并发；busy_timeout 让并发写入排队等待而不是立刻报错
+func openSQLite(cfg config.Config) (*gorm.DB, error) {
+	path := strings.TrimSpace(cfg.DBName)
+	if path == "" {
+		path = filepath.Join("data", "hmimg.db")
+	}
+	if dir := filepath.Dir(path); dir != "" && dir != "." {
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			return nil, fmt.Errorf("create sqlite directory: %w", err)
+		}
+	}
+	// 统一用正斜杠，避免 Windows 路径里的反斜杠被当作转义符
+	dsn := filepath.ToSlash(path) +
+		"?_pragma=busy_timeout(" + strconv.Itoa(sqliteBusyTimeoutMs) + ")" +
+		"&_pragma=journal_mode(WAL)" +
+		"&_pragma=foreign_keys(1)"
+	gdb, err := gorm.Open(sqlite.Open(dsn), &gorm.Config{Logger: logger.Default.LogMode(logger.Warn)})
+	if err != nil {
+		return nil, err
+	}
+	// SQLite 同一时刻只允许一个写入者；连接过多只会增加锁竞争，限制为少量连接
+	if sqlDB, err := gdb.DB(); err == nil {
+		sqlDB.SetMaxOpenConns(4)
+		sqlDB.SetMaxIdleConns(4)
+	}
 	return gdb, nil
 }
 

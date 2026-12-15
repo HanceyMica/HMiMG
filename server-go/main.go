@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -16,12 +17,19 @@ import (
 	"hmimg-server-go/internal/db"
 	"hmimg-server-go/internal/dbstate"
 	"hmimg-server-go/internal/server"
+
+	"github.com/gin-gonic/gin"
 )
 
 func main() {
 	cfg, err := config.Load()
 	if err != nil {
 		log.Fatal(err)
+	}
+	// gin 在包初始化时就读取 GIN_MODE，此时 .env 尚未加载；
+	// 这里按（可能来自 .env 的）最终值重新设置，让单文件部署也能通过 .env 关闭 debug 日志
+	if mode := strings.TrimSpace(os.Getenv("GIN_MODE")); mode != "" {
+		gin.SetMode(mode)
 	}
 
 	if err := bootstrap.EnsureUploadDir(cfg); err != nil {
