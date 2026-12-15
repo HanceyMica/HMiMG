@@ -57,14 +57,14 @@ func IsValidAlbumVisibility(v string) bool {
 // 相册模型 - 对应数据库表 hmimg_albums
 // ============================================================
 type Album struct {
-	ID          uint32    `gorm:"primaryKey"`        // 相册唯一标识，主键自增
-	Name        string    `gorm:"size:255;not null"` // 相册名称，不允许为空
-	Description string    `gorm:"type:text"`         // 相册描述，支持长文本
-	CreatedBy   *uint32   `gorm:"index"`             // 创建者用户ID，外键关联 hmimg_users(id)，可为空（用户删除后设为NULL）
-	CoverImage  *string   `gorm:"size:255"`          // 封面图片文件名，可为空
+	ID          uint32    `gorm:"primaryKey"`                       // 相册唯一标识，主键自增
+	Name        string    `gorm:"size:255;not null"`                // 相册名称，不允许为空
+	Description string    `gorm:"type:text"`                        // 相册描述，支持长文本
+	CreatedBy   *uint32   `gorm:"index"`                            // 创建者用户ID，外键关联 hmimg_users(id)，可为空（用户删除后设为NULL）
+	CoverImage  *string   `gorm:"size:255"`                         // 封面图片文件名，可为空
 	Visibility  string    `gorm:"size:32;not null;default:private"` // 可见性：shared / dropbox / private，仅管理员可修改，见文件顶部说明
-	CreatedAt   time.Time `gorm:"autoCreateTime"`    // 创建时间
-	UpdatedAt   time.Time `gorm:"autoUpdateTime"`    // 更新时间
+	CreatedAt   time.Time `gorm:"autoCreateTime"`                   // 创建时间
+	UpdatedAt   time.Time `gorm:"autoUpdateTime"`                   // 更新时间
 
 	// GORM 关联定义
 	Images []Image `gorm:"foreignKey:AlbumID"` // 相册中的所有图片
@@ -78,10 +78,10 @@ func (Album) TableName() string { return "hmimg_albums" }
 // ============================================================
 // 记录管理员把某个公开隐私相册的上传权限授予了哪些普通用户（逐个授权）
 type AlbumGrant struct {
-	ID        uint32    `gorm:"primaryKey"`                        // 授权记录唯一标识，主键自增
+	ID        uint32    `gorm:"primaryKey"`                          // 授权记录唯一标识，主键自增
 	AlbumID   uint32    `gorm:"not null;uniqueIndex:idx_album_user"` // 被授权的相册ID，与 UserID 组成唯一索引防止重复授权
 	UserID    uint32    `gorm:"not null;uniqueIndex:idx_album_user"` // 被授权的用户ID
-	CreatedAt time.Time `gorm:"autoCreateTime"`                    // 授权时间
+	CreatedAt time.Time `gorm:"autoCreateTime"`                      // 授权时间
 }
 
 // TableName 指定该模型对应的数据库表名
