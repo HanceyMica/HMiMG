@@ -139,10 +139,22 @@ The web installer endpoints are only available before installation completes; af
 
 ## Albums
 
+Album objects include a `visibility` field (default `private`) and a `can_upload` field (whether the current user may upload to the album). `visibility` defines the access level other logged-in users have to the album:
+
+| `visibility` | Description | Others can upload | Others can view images |
+|---|---|---|---|
+| `shared` | Shared album | Yes | All images |
+| `dropbox` | Public-private album | Only individually authorized users | Only their own uploads; unauthorized users cannot see the album |
+| `private` | Fully private album | No | Not visible (the album itself is hidden too) |
+
+The album creator and administrators always have full access. No level lets other users modify or delete the album itself. Image edit/delete rights are independent of album visibility: only the uploader, the album creator and administrators may change an image.
+
+For `dropbox` albums, administrators grant upload access to regular users one by one (see [Album Grants](#album-grants-admin-only)). A user without a grant cannot see the album or upload to it; revoking a grant takes effect immediately.
+
 ### Get All Albums
 - **URL**: `/albums`
 - **Method**: `GET`
-- **Response**: Array of album objects.
+- **Response**: Array of album objects. Administrators receive every album; regular users receive the albums they created plus shared albums and public-private albums they are authorized for.
 
 ### Get Single Album
 - **URL**: `/albums/:id`
@@ -167,17 +179,28 @@ The web installer endpoints are only available before installation completes; af
 ### Update Album
 - **URL**: `/albums/:id`
 - **Method**: `PUT`
-- **Body**:
+- **Body** (all fields optional; omitted fields keep their current value):
   ```json
   {
     "name": "Updated Name",
-    "description": "Updated Description"
+    "description": "Updated Description",
+    "visibility": "shared"
   }
   ```
+- **Permissions**: The creator and administrators may change the name and description. `visibility` (`shared` / `dropbox` / `private`; invalid values return 400) can only be changed by administrators; other users receive 403.
 - **Response**:
   ```json
   { "message": "Album updated", "id": "1" }
   ```
+
+### Album Grants (admin only)
+Grants give individual regular users upload access to a `dropbox` album. All three endpoints return 403 for non-administrators and 400 when the album is not a `dropbox` album.
+
+- **List grants** — `GET /albums/:id/grants` → `[ { "user_id": 2, "username": "alice", "created_at": "..." } ]`
+- **Grant access** — `POST /albums/:id/grants` with `{ "user_id": 2 }` → `{ "user_id": 2, "username": "alice" }`. Returns 404 if the user does not exist, 400 for administrators or the album owner (they already have full access). Granting twice is idempotent.
+- **Revoke access** — `DELETE /albums/:id/grants/:userId` → `{ "ok": true }`
+
+Grants are removed automatically when the album or the user is deleted.
 
 ### Delete Album
 - **URL**: `/albums/:id`

@@ -65,7 +65,16 @@
                 <v-sheet v-else height="180" color="grey-lighten-4" class="d-flex align-center justify-center">
                   <v-icon size="48" color="grey-lighten-1">mdi-image-outline</v-icon>
                 </v-sheet>
-                <v-card-title class="text-subtitle-1 font-weight-bold">{{ a.name }}</v-card-title>
+                <!-- 共享 / 公开隐私相册：管理员开放给普通用户上传，列表页加以标识 -->
+                <v-card-title class="text-subtitle-1 font-weight-bold">
+                  {{ a.name }}
+                  <v-chip v-if="a.visibility === 'shared'" size="x-small" color="primary" variant="tonal" class="ml-2">
+                    {{ $t('manage.sharedChip') }}
+                  </v-chip>
+                  <v-chip v-else-if="a.visibility === 'dropbox'" size="x-small" color="secondary" variant="tonal" class="ml-2">
+                    {{ $t('manage.dropboxChip') }}
+                  </v-chip>
+                </v-card-title>
                 <v-card-text class="text-caption text-grey text-truncate pt-0">
                   {{ a.description || $t('common.noDescription') }}
                 </v-card-text>

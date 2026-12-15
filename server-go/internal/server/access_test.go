@@ -47,7 +47,7 @@ func newAccessEnv(t *testing.T) *accessEnv {
 	if err != nil {
 		t.Fatalf("open sqlite: %v", err)
 	}
-	if err := db.AutoMigrate(&models.User{}, &models.Album{}, &models.Collection{},
+	if err := db.AutoMigrate(&models.User{}, &models.Album{}, &models.AlbumGrant{}, &models.Collection{},
 		&models.Image{}, &models.CollectionItem{}, &models.Setting{}); err != nil {
 		t.Fatalf("migrate: %v", err)
 	}
@@ -378,6 +378,31 @@ func TestCollectionAddRejectsForeignItem(t *testing.T) {
 	env.assertDenied(w, out)
 }
 
+// TestCollectionPathReturnsAncestors 合集路径接口返回根到父级的祖先链，且对非属主不泄露
+func TestCollectionPathReturnsAncestors(t *testing.T) {
+	env := newAccessEnv(t)
+	colPath := "/api/collections" + idOf(t, env.col, "alice-col")
+
+	w, out := env.do(http.MethodPost, "/api/collections", "alice", map[string]any{"name": "alice-parent"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("create parent: %d %s", w.Code, w.Body.String())
+	}
+	parentID, _ := out["id"].(float64)
+	w, _ = env.do(http.MethodPost, "/api/collections/add", "alice", map[string]any{
+		"collectionId": uint32(parentID), "itemType": "collection", "itemId": env.col["alice-col"],
+	})
+	if w.Code != http.StatusOK {
+		t.Fatalf("nest collection: %d %s", w.Code, w.Body.String())
+	}
+
+	w, _ = env.do(http.MethodGet, colPath+"/path", "alice", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"name":"alice-parent"`) || strings.Contains(w.Body.String(), "alice-col\"") {
+		t.Fatalf("path should contain only the parent: %d %s", w.Code, w.Body.String())
+	}
+	w, out = env.do(http.MethodGet, colPath+"/path", "bob", nil)
+	env.assertDenied(w, out, "alice-parent")
+}
+
 // TestAdminSettingsRequireAdmin 普通用户不能读写站点设置，且不返回敏感键
 func TestAdminSettingsRequireAdmin(t *testing.T) {
 	env := newAccessEnv(t)
@@ -477,6 +502,201 @@ func TestUploadRejectsSpoofedTypeAndEnforcesExtension(t *testing.T) {
 	env.router.ServeHTTP(w, req)
 	if w.Code != http.StatusForbidden {
 		t.Fatalf("upload to foreign album should be 403, got %d: %s", w.Code, w.Body.String())
+	}
+}
+
+// uploadAs 以指定用户身份向相册上传一张图片，返回状态码
+func (e *accessEnv) uploadAs(user, albumID string) int {
+	e.t.Helper()
+	body, ct := multipartBody(e.t, "images", "photo.png", string(tinyPNG()), "image/png", albumID)
+	req := httptest.NewRequest(http.MethodPost, "/api/upload", body)
+	req.Header.Set("Content-Type", ct)
+	req.Header.Set("Authorization", "Bearer "+e.tokens[user])
+	w := httptest.NewRecorder()
+	e.router.ServeHTTP(w, req)
+	return w.Code
+}
+
+// TestAlbumVisibilityLevels 相册三种可见性（对非属主、非管理员的登录用户）：
+// shared 可传、可见相册内全部图片；dropbox 仅被管理员逐个授权的用户可传、只能看到自己上传的图片，
+// 未授权者不可见；private 不可传、不可见（包括自己早先存入的图片）。
+// 可见性只能由管理员修改，且任何可见性都不赋予其他用户管理相册的权限
+func TestAlbumVisibilityLevels(t *testing.T) {
+	env := newAccessEnv(t)
+	bobAlbumID := strings.TrimPrefix(idOf(t, env.album, "bob-album"), "/")
+	bobAlbumPath := "/api/albums" + idOf(t, env.album, "bob-album")
+	setVisibility := func(user, visibility string) int {
+		w, _ := env.do(http.MethodPut, bobAlbumPath, user, map[string]any{"visibility": visibility})
+		return w.Code
+	}
+
+	// 相册属主本人不能自行更改可见性；非法取值被拒绝
+	if code := setVisibility("bob", models.AlbumVisibilityShared); code != http.StatusForbidden {
+		t.Fatalf("owner changing visibility should be 403, got %d", code)
+	}
+	if code := setVisibility("admin", "everyone"); code != http.StatusBadRequest {
+		t.Fatalf("invalid visibility should be 400, got %d", code)
+	}
+
+	// shared：alice 可见、可上传，且能看到相册内他人上传的图片
+	if code := setVisibility("admin", models.AlbumVisibilityShared); code != http.StatusOK {
+		t.Fatalf("admin set shared: %d", code)
+	}
+	w, _ := env.do(http.MethodGet, "/api/albums", "alice", nil)
+	if w.Code != http.StatusOK || strings.Count(w.Body.String(), `"name"`) != 2 || !strings.Contains(w.Body.String(), `"can_upload":true`) {
+		t.Fatalf("alice should see her album and the shared album as uploadable: %d %s", w.Code, w.Body.String())
+	}
+	if w, _ = env.do(http.MethodGet, bobAlbumPath, "alice", nil); w.Code != http.StatusOK {
+		t.Fatalf("alice get shared album: %d %s", w.Code, w.Body.String())
+	}
+	if code := env.uploadAs("bob", bobAlbumID); code != http.StatusOK {
+		t.Fatalf("owner upload to shared album should be 200, got %d", code)
+	}
+	if code := env.uploadAs("alice", bobAlbumID); code != http.StatusOK {
+		t.Fatalf("upload to shared album should be 200, got %d", code)
+	}
+	if w, _ = env.do(http.MethodGet, "/api/images?albumId="+bobAlbumID, "alice", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":2`) {
+		t.Fatalf("alice should see both images in the shared album: %d %s", w.Code, w.Body.String())
+	}
+	// 可见不等于可管理：alice 不能改名或删除 bob 的相册
+	w, out := env.do(http.MethodPut, bobAlbumPath, "alice", map[string]any{"name": "hijacked"})
+	env.assertDenied(w, out)
+	w, out = env.do(http.MethodDelete, bobAlbumPath, "alice", nil)
+	env.assertDenied(w, out)
+
+	// dropbox：未获授权的 alice 看不到相册、不能上传；授权后可见、可上传，但只能看到自己上传的那一张
+	if code := setVisibility("admin", models.AlbumVisibilityDropbox); code != http.StatusOK {
+		t.Fatalf("admin set dropbox: %d", code)
+	}
+	grantsPath := bobAlbumPath + "/grants"
+	var alice models.User
+	env.db.Where("username = ?", "alice").First(&alice)
+	grantBody := map[string]any{"user_id": alice.ID}
+
+	// 普通用户不能查看或修改授权列表
+	w, out = env.do(http.MethodGet, grantsPath, "alice", nil)
+	env.assertDenied(w, out)
+	w, out = env.do(http.MethodPost, grantsPath, "alice", grantBody)
+	env.assertDenied(w, out)
+	w, _ = env.do(http.MethodGet, bobAlbumPath, "alice", nil)
+	if w.Code != http.StatusNotFound {
+		t.Fatalf("ungranted alice should not see dropbox album: %d %s", w.Code, w.Body.String())
+	}
+	if code := env.uploadAs("alice", bobAlbumID); code != http.StatusForbidden {
+		t.Fatalf("ungranted upload to dropbox album should be 403, got %d", code)
+	}
+
+	// 管理员逐个授权：alice 获得上传权限
+	if w, _ = env.do(http.MethodPost, grantsPath, "admin", map[string]any{"user_id": 99999}); w.Code != http.StatusNotFound {
+		t.Fatalf("granting a missing user should be 404, got %d", w.Code)
+	}
+	if w, _ = env.do(http.MethodPost, grantsPath, "admin", grantBody); w.Code != http.StatusOK {
+		t.Fatalf("admin grant alice: %d %s", w.Code, w.Body.String())
+	}
+	if w, _ = env.do(http.MethodPost, grantsPath, "admin", grantBody); w.Code != http.StatusOK {
+		t.Fatalf("repeated grant should be idempotent: %d", w.Code)
+	}
+	if w, _ = env.do(http.MethodGet, grantsPath, "admin", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"username":"alice"`) {
+		t.Fatalf("admin list grants: %d %s", w.Code, w.Body.String())
+	}
+	w, _ = env.do(http.MethodGet, bobAlbumPath, "alice", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"can_upload":true`) {
+		t.Fatalf("granted alice get dropbox album: %d %s", w.Code, w.Body.String())
+	}
+	if w, _ = env.do(http.MethodGet, "/api/albums", "alice", nil); w.Code != http.StatusOK || strings.Count(w.Body.String(), `"name"`) != 2 {
+		t.Fatalf("granted alice should see the dropbox album in list: %d %s", w.Code, w.Body.String())
+	}
+	if code := env.uploadAs("alice", bobAlbumID); code != http.StatusOK {
+		t.Fatalf("granted upload to dropbox album should be 200, got %d", code)
+	}
+	// 三张图片里只有两张是 alice 上传的：她看不到 bob 的那一张
+	w, _ = env.do(http.MethodGet, "/api/images?albumId="+bobAlbumID, "alice", nil)
+	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":2`) {
+		t.Fatalf("alice should only see her own 2 images in the dropbox album: %d %s", w.Code, w.Body.String())
+	}
+	if w, _ = env.do(http.MethodGet, "/api/images?albumId="+bobAlbumID, "bob", nil); w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"total":3`) {
+		t.Fatalf("owner should see all 3 images in the dropbox album: %d %s", w.Code, w.Body.String())
+	}
+
+	// 撤销授权后 alice 立即失去访问与上传权限，授权列表清空
+	revokePath := grantsPath + "/" + strconv.FormatUint(uint64(alice.ID), 10)
+	if w, _ = env.do(http.MethodDelete, revokePath, "bob", nil); w.Code != http.StatusForbidden {
+		t.Fatalf("owner revoking grant should be 403, got %d", w.Code)
+	}
+	if w, _ = env.do(http.MethodDelete, revokePath, "admin", nil); w.Code != http.StatusOK {
+		t.Fatalf("admin revoke alice: %d", w.Code)
+	}
+	if w, _ = env.do(http.MethodGet, grantsPath, "admin", nil); !strings.Contains(w.Body.String(), "[]") {
+		t.Fatalf("grants should be empty after revoke: %s", w.Body.String())
+	}
+	if w, _ = env.do(http.MethodGet, bobAlbumPath, "alice", nil); w.Code != http.StatusNotFound {
+		t.Fatalf("revoked alice should not see dropbox album: %d", w.Code)
+	}
+	if code := env.uploadAs("alice", bobAlbumID); code != http.StatusForbidden {
+		t.Fatalf("revoked upload to dropbox album should be 403, got %d", code)
+	}
+	// 授权只对公开隐私相册有意义：改为 shared 后再授权应被拒绝
+	if code := setVisibility("admin", models.AlbumVisibilityShared); code != http.StatusOK {
+		t.Fatalf("admin set shared again: %d", code)
+	}
+	if w, _ = env.do(http.MethodPost, grantsPath, "admin", grantBody); w.Code != http.StatusBadRequest {
+		t.Fatalf("grant on non-dropbox album should be 400, got %d", w.Code)
+	}
+
+	// private：alice 看不到相册，不能再上传，自己早先存入的图片也不再可见
+	if code := setVisibility("admin", models.AlbumVisibilityPrivate); code != http.StatusOK {
+		t.Fatalf("admin set private: %d", code)
+	}
+	w, _ = env.do(http.MethodGet, "/api/albums", "alice", nil)
+	if w.Code != http.StatusOK || strings.Count(w.Body.String(), `"name"`) != 1 {
+		t.Fatalf("private album should be hidden from alice: %d %s", w.Code, w.Body.String())
+	}
+	w, out = env.do(http.MethodGet, bobAlbumPath, "alice", nil)
+	env.assertDenied(w, out, "bob desc")
+	w, _ = env.do(http.MethodGet, "/api/images?albumId="+bobAlbumID, "alice", nil)
+	if w.Code != http.StatusOK || strings.Contains(w.Body.String(), `"id"`) {
+		t.Fatalf("images in private album leaked: %d %s", w.Code, w.Body.String())
+	}
+	if code := env.uploadAs("alice", bobAlbumID); code != http.StatusForbidden {
+		t.Fatalf("upload to private album should be 403, got %d", code)
+	}
+}
+
+// TestUploaderCanEditOwnImage 上传者可以改名、删除自己上传的图片，即使相册属于他人（共享相册场景）；
+// 相册属主对自己相册内的图片同样保有管理权
+func TestUploaderCanEditOwnImage(t *testing.T) {
+	env := newAccessEnv(t)
+	bobAlbumID := strings.TrimPrefix(idOf(t, env.album, "bob-album"), "/")
+	env.do(http.MethodPut, "/api/albums"+idOf(t, env.album, "bob-album"), "admin", map[string]any{"visibility": models.AlbumVisibilityShared})
+	if code := env.uploadAs("alice", bobAlbumID); code != http.StatusOK {
+		t.Fatalf("upload: %d", code)
+	}
+	var img models.Image
+	env.db.Where("album_id = ?", env.album["bob-album"]).First(&img)
+	path := "/api/images/" + strconv.FormatUint(uint64(img.ID), 10)
+
+	for _, user := range []string{"alice", "bob"} {
+		w, out := env.do(http.MethodGet, path, user, nil)
+		if canEdit, _ := out["can_edit"].(bool); w.Code != http.StatusOK || !canEdit {
+			t.Fatalf("%s should have can_edit=true: %d %s", user, w.Code, w.Body.String())
+		}
+	}
+	w, _ := env.do(http.MethodPut, path, "alice", map[string]any{"original_name": "renamed.png"})
+	if w.Code != http.StatusOK {
+		t.Fatalf("uploader rename: %d %s", w.Code, w.Body.String())
+	}
+	env.db.First(&img, "id = ?", img.ID)
+	if img.OriginalName != "renamed.png" {
+		t.Fatalf("rename not persisted: %q", img.OriginalName)
+	}
+	w, _ = env.do(http.MethodDelete, path, "alice", nil)
+	if w.Code != http.StatusOK {
+		t.Fatalf("uploader delete: %d %s", w.Code, w.Body.String())
+	}
+	var count int64
+	env.db.Model(&models.Image{}).Where("album_id = ?", env.album["bob-album"]).Count(&count)
+	if count != 0 {
+		t.Fatal("image still exists after uploader delete")
 	}
 }
 

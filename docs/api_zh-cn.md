@@ -139,10 +139,22 @@ Header 格式: `Authorization: Bearer <token>`
 
 ## 相册 (Albums)
 
+相册对象包含 `visibility` 字段（默认 `private`）和 `can_upload` 字段（当前用户能否向该相册上传）。`visibility` 决定其他登录用户对相册的访问级别：
+
+| `visibility` | 说明 | 其他登录用户能否上传 | 其他登录用户能否查看相册内图片 |
+|---|---|---|---|
+| `shared` | 共享相册 | 可以 | 可以看到全部图片 |
+| `dropbox` | 公开隐私相册 | 仅被逐个授权的用户可以 | 只能看到自己上传的图片；未授权用户看不到该相册 |
+| `private` | 全隐私相册 | 不可以 | 不可见（相册本身也不可见） |
+
+相册属主与管理员对所有相册拥有完整权限；任何级别都不允许其他用户修改或删除相册本身。图片的修改/删除权限独立于相册可见性：仅上传者、相册属主与管理员可操作。
+
+`dropbox` 相册需要管理员逐个授权普通用户（见[相册授权](#相册授权仅管理员)）。未获授权的用户看不到该相册、不能上传；撤销授权立即生效。
+
 ### 获取所有相册
 - **URL**: `/albums`
 - **方法**: `GET`
-- **响应**: 相册对象数组。
+- **响应**: 相册对象数组。管理员返回全部相册；普通用户返回自己创建的相册、共享相册，以及已获授权的公开隐私相册。
 
 ### 获取单个相册
 - **URL**: `/albums/:id`
@@ -167,17 +179,28 @@ Header 格式: `Authorization: Bearer <token>`
 ### 更新相册
 - **URL**: `/albums/:id`
 - **方法**: `PUT`
-- **请求体**:
+- **请求体**（字段均可选，未提供的保持原值）:
   ```json
   {
     "name": "Updated Name",
-    "description": "Updated Description"
+    "description": "Updated Description",
+    "visibility": "shared"
   }
   ```
+- **权限**: 创建者与管理员可修改名称、描述；`visibility`（`shared` / `dropbox` / `private`，非法取值返回 400）仅管理员可修改，其他用户传入时返回 403。
 - **响应**:
   ```json
   { "message": "Album updated", "id": "1" }
   ```
+
+### 相册授权（仅管理员）
+授权用于把 `dropbox` 相册的上传权限逐个授予普通用户。三个接口对非管理员返回 403；相册不是 `dropbox` 时返回 400。
+
+- **查看授权列表** — `GET /albums/:id/grants` → `[ { "user_id": 2, "username": "alice", "created_at": "..." } ]`
+- **添加授权** — `POST /albums/:id/grants`，请求体 `{ "user_id": 2 }` → `{ "user_id": 2, "username": "alice" }`。用户不存在返回 404；对管理员或相册属主授权返回 400（他们本就拥有全部权限）。重复授权幂等。
+- **撤销授权** — `DELETE /albums/:id/grants/:userId` → `{ "ok": true }`
+
+相册或用户被删除时，相关授权记录自动清理。
 
 ### 删除相册
 - **URL**: `/albums/:id`

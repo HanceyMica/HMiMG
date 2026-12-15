@@ -10,7 +10,7 @@
 ## Features
 
 - **Nested Collections**: Organize your photos into albums and infinitely nested collections.
-- **Privacy First**: Self-hosted solution with secure authentication. Albums, collections and images are isolated per user; optional `FILES_REQUIRE_AUTH` locks file access down to owners.
+- **Privacy First**: Self-hosted solution with secure authentication. Albums, collections and images are isolated per user; optional `FILES_REQUIRE_AUTH` locks file access down to owners. Administrators can mark selected albums as shared (visible and uploadable by every logged-in user) or public-private (administrators authorize regular users one by one to upload; authorized users see only their own uploads, while administrators manage everything).
 - **Drag & Drop Upload**: Easy multi-file uploading.
 - **Responsive Design**: Works great on desktop and mobile.
 - **Dark/Light Mode**: Automatic theme switching based on system preference.

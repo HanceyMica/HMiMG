@@ -115,10 +115,15 @@ func NewRouter(cfg config.Config) *gin.Engine {
 			protected.GET("/albums/:id", storageHandler.GetAlbum)
 			protected.PUT("/albums/:id", storageHandler.UpdateAlbum)
 			protected.DELETE("/albums/:id", storageHandler.DeleteAlbum)
+			// 公开隐私相册的逐个用户授权：仅管理员可查看、添加、撤销
+			protected.GET("/albums/:id/grants", middleware.RequireAdmin(), storageHandler.GetAlbumGrants)
+			protected.POST("/albums/:id/grants", middleware.RequireAdmin(), storageHandler.AddAlbumGrant)
+			protected.DELETE("/albums/:id/grants/:userId", middleware.RequireAdmin(), storageHandler.RemoveAlbumGrant)
 
 			protected.POST("/collections", storageHandler.CreateCollection)
 			protected.GET("/collections", storageHandler.GetCollections)
 			protected.GET("/collections/:id", storageHandler.GetCollection)
+			protected.GET("/collections/:id/path", storageHandler.GetCollectionPath)
 			protected.GET("/collections/:id/random", storageHandler.GetRandomFromCollection)
 			protected.PUT("/collections/:id", storageHandler.UpdateCollection)
 			protected.DELETE("/collections/:id", storageHandler.DeleteCollection)

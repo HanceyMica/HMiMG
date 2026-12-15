@@ -1,5 +1,6 @@
 <template>
   <div v-if="collection">
+    <v-breadcrumbs :items="breadcrumbItems" class="px-0 pt-0 pb-2"></v-breadcrumbs>
     <div class="d-flex align-center mb-4 flex-wrap">
       <v-btn icon="mdi-arrow-left" variant="text" @click="$router.back()"></v-btn>
       <h1 class="ml-2">{{ collection.name }}</h1>
@@ -111,8 +112,20 @@ const userStore = useUserStore()
 const { t } = useI18n()
 
 const collection = ref(null)
+// 祖先链（根 → 父），由 GET /collections/:id/path 返回；用于面包屑导航
+const ancestors = ref([])
 const showEditDialog = ref(false)
 const saving = ref(false)
+
+// 面包屑：图库 › 顶层合集 › … › 父合集 › 当前合集（当前项不可点击）
+const breadcrumbItems = computed(() => {
+  const items = [{ title: t('common.library'), to: '/library', disabled: false }]
+  for (const a of ancestors.value) {
+    items.push({ title: a.name, to: `/collection/${a.id}`, disabled: false })
+  }
+  if (collection.value) items.push({ title: collection.value.name, disabled: true })
+  return items
+})
 
 const isAdmin = computed(() => userStore.user?.role === 'admin')
 const canManage = computed(() => (
@@ -142,6 +155,8 @@ const fetchData = async () => {
   try {
     const res = await api.get(`/collections/${route.params.id}`)
     collection.value = res.data
+    // 祖先链单独请求：失败时仅不显示面包屑，不影响合集内容
+    ancestors.value = (await api.get(`/collections/${route.params.id}/path`)).data || []
   } catch (e) {
     showNotify(e.response?.data?.error || t('common.loadFailed'), 'error')
   }

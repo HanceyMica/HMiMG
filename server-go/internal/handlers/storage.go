@@ -98,24 +98,79 @@ func (h StorageHandler) CreateAlbum(c *gin.Context) {
 func (h StorageHandler) GetAlbums(c *gin.Context) {
 	userID, role, _ := middleware.CtxUser(c)
 	q := h.db().Model(&models.Album{})
+	// 普通用户看不到全隐私相册与未获授权的公开隐私相册；共享相册可见，能否上传由 can_upload 区分
 	if role != "admin" {
-		q = q.Where("created_by = ?", userID)
+		q = q.Where("created_by = ? OR visibility = ? OR (visibility = ? AND id IN (SELECT album_id FROM hmimg_album_grants WHERE user_id = ?))",
+			userID, models.AlbumVisibilityShared, models.AlbumVisibilityDropbox, userID)
 	}
 	var albums []models.Album
 	if err := q.Order("id DESC").Find(&albums).Error; err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load albums"})
 		return
 	}
+	granted := h.grantedAlbumIDs(userID)
 	out := make([]gin.H, 0, len(albums))
 	for _, a := range albums {
-		out = append(out, albumToJSON(a))
+		j := albumToJSON(a)
+		// 当前用户能否向该相册上传，前端据此过滤上传目标
+		j["can_upload"] = albumUploadable(role, userID, a, granted[a.ID])
+		out = append(out, j)
 	}
 	c.JSON(http.StatusOK, out)
 }
 
-// albumVisible 判断相册对当前用户是否可见（创建者本人或管理员）
+// grantedAlbumIDs 返回用户被逐个授权可上传的公开隐私相册 ID 集合
+func (h StorageHandler) grantedAlbumIDs(userID uint32) map[uint32]bool {
+	var ids []uint32
+	_ = h.db().Model(&models.AlbumGrant{}).Where("user_id = ?", userID).Pluck("album_id", &ids).Error
+	set := make(map[uint32]bool, len(ids))
+	for _, id := range ids {
+		set[id] = true
+	}
+	return set
+}
+
+// albumVisible 判断相册是否归当前用户管理（创建者本人或管理员）
 func albumVisible(role string, userID uint32, a models.Album) bool {
 	return role == "admin" || (a.CreatedBy != nil && *a.CreatedBy == userID)
+}
+
+// albumReadable 判断用户能否查看相册本身：属主与管理员始终可以；
+// 其他登录用户可以查看共享相册，以及被授权的公开隐私相册（只能看到自己上传的图片，见 VisibleImageSubquery）；
+// 未授权的公开隐私相册与全隐私相册不可见。granted 表示当前用户已被授权向该相册上传
+func albumReadable(role string, userID uint32, a models.Album, granted bool) bool {
+	if albumVisible(role, userID, a) {
+		return true
+	}
+	switch a.Visibility {
+	case models.AlbumVisibilityShared:
+		return true
+	case models.AlbumVisibilityDropbox:
+		return granted
+	}
+	return false
+}
+
+// albumUploadable 判断用户能否向相册上传：属主与管理员始终可以；
+// 其他登录用户可向共享相册上传，公开隐私相册仅限被逐个授权的用户，全隐私相册仅限属主
+func albumUploadable(role string, userID uint32, a models.Album, granted bool) bool {
+	if albumVisible(role, userID, a) {
+		return true
+	}
+	switch a.Visibility {
+	case models.AlbumVisibilityShared:
+		return true
+	case models.AlbumVisibilityDropbox:
+		return granted
+	}
+	return false
+}
+
+// isGranted 单个相册的授权查询，供非列表场景使用
+func (h StorageHandler) isGranted(albumID, userID uint32) bool {
+	var n int64
+	_ = h.db().Model(&models.AlbumGrant{}).Where("album_id = ? AND user_id = ?", albumID, userID).Count(&n).Error
+	return n > 0
 }
 
 func (h StorageHandler) GetAlbum(c *gin.Context) {
@@ -129,17 +184,169 @@ func (h StorageHandler) GetAlbum(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
 		return
 	}
-	if !albumVisible(role, userID, album) {
+	granted := h.isGranted(album.ID, userID)
+	if !albumReadable(role, userID, album, granted) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
 		return
 	}
-	c.JSON(http.StatusOK, albumToJSON(album))
+	out := albumToJSON(album)
+	// 当前用户能否向该相册上传，前端据此决定是否显示上传入口
+	out["can_upload"] = albumUploadable(role, userID, album, granted)
+	c.JSON(http.StatusOK, out)
+}
+
+// ============================================================
+// 公开隐私相册的逐个用户授权（仅管理员）
+// ============================================================
+
+// loadAlbumForGrant 读取相册，并要求其为公开隐私相册（授权只对这一类型有意义）
+func (h StorageHandler) loadAlbumForGrant(c *gin.Context) (models.Album, bool) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		return models.Album{}, false
+	}
+	var album models.Album
+	if err := h.db().First(&album, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
+		return models.Album{}, false
+	}
+	if album.Visibility != models.AlbumVisibilityDropbox {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Grants only apply to dropbox albums"})
+		return models.Album{}, false
+	}
+	return album, true
+}
+
+// GetAlbumGrants GET /albums/:id/grants 返回该相册已授权的用户列表
+func (h StorageHandler) GetAlbumGrants(c *gin.Context) {
+	album, ok := h.loadAlbumForGrant(c)
+	if !ok {
+		return
+	}
+	var rows []struct {
+		UserID    uint32
+		Username  string
+		CreatedAt time.Time
+	}
+	if err := h.db().Table("hmimg_album_grants AS g").
+		Select("g.user_id, u.username, g.created_at").
+		Joins("JOIN hmimg_users AS u ON u.id = g.user_id").
+		Where("g.album_id = ?", album.ID).
+		Order("g.id ASC").
+		Scan(&rows).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to load grants"})
+		return
+	}
+	out := make([]gin.H, 0, len(rows))
+	for _, r := range rows {
+		out = append(out, gin.H{"user_id": r.UserID, "username": r.Username, "created_at": r.CreatedAt})
+	}
+	c.JSON(http.StatusOK, out)
+}
+
+type addAlbumGrantRequest struct {
+	UserID uint32 `json:"user_id"`
+}
+
+// AddAlbumGrant POST /albums/:id/grants 把相册的上传权限授予指定普通用户
+func (h StorageHandler) AddAlbumGrant(c *gin.Context) {
+	album, ok := h.loadAlbumForGrant(c)
+	if !ok {
+		return
+	}
+	var req addAlbumGrantRequest
+	if err := c.ShouldBindJSON(&req); err != nil || req.UserID == 0 {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "user_id is required"})
+		return
+	}
+	var user models.User
+	if err := h.db().First(&user, "id = ?", req.UserID).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "User not found"})
+		return
+	}
+	// 管理员与属主本身拥有全部权限，不需要授权记录
+	if user.Role == "admin" || (album.CreatedBy != nil && *album.CreatedBy == user.ID) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "User already has full access"})
+		return
+	}
+	grant := models.AlbumGrant{AlbumID: album.ID, UserID: user.ID}
+	// 唯一索引兜底：重复授权直接视为成功，保证界面幂等
+	if err := h.db().Where("album_id = ? AND user_id = ?", album.ID, user.ID).FirstOrCreate(&grant).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to grant access"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"user_id": user.ID, "username": user.Username})
+}
+
+// RemoveAlbumGrant DELETE /albums/:id/grants/:userId 撤销某个用户的上传权限
+// 撤销后该用户立即失去对该相册的访问（相册与其先前上传的图片均不可见）
+func (h StorageHandler) RemoveAlbumGrant(c *gin.Context) {
+	album, ok := h.loadAlbumForGrant(c)
+	if !ok {
+		return
+	}
+	userID, ok := parseUintParam(c, "userId")
+	if !ok {
+		return
+	}
+	if err := h.db().Where("album_id = ? AND user_id = ?", album.ID, userID).Delete(&models.AlbumGrant{}).Error; err != nil {
+		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to revoke access"})
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"ok": true})
+}
+
+// GetCollectionPath GET /collections/:id/path
+// 返回从根到当前合集的祖先链（不含自身），供前端渲染面包屑；
+// 任一祖先对当前用户不可见时返回 404，避免泄露合集名称
+func (h StorageHandler) GetCollectionPath(c *gin.Context) {
+	id, ok := parseUintParam(c, "id")
+	if !ok {
+		return
+	}
+	userID, role, _ := middleware.CtxUser(c)
+	var current models.Collection
+	if err := h.db().First(&current, "id = ?", id).Error; err != nil {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
+		return
+	}
+	if !collectionVisible(role, userID, current) {
+		c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
+		return
+	}
+
+	// 自下而上沿"包含关系"回溯；后端已阻止循环嵌套，visited 仅作兜底
+	path := make([]gin.H, 0)
+	visited := map[uint32]bool{current.ID: true}
+	childID := current.ID
+	for {
+		var parent models.Collection
+		err := h.db().
+			Where("id = (SELECT collection_id FROM hmimg_collection_items WHERE item_type = ? AND item_id = ?)", "collection", childID).
+			First(&parent).Error
+		if err != nil {
+			break
+		}
+		if visited[parent.ID] {
+			break
+		}
+		visited[parent.ID] = true
+		if !collectionVisible(role, userID, parent) {
+			c.JSON(http.StatusNotFound, gin.H{"error": "Collection not found"})
+			return
+		}
+		path = append([]gin.H{{"id": parent.ID, "name": parent.Name}}, path...)
+		childID = parent.ID
+	}
+	c.JSON(http.StatusOK, path)
 }
 
 // updateAlbumRequest 未提供的字段保持原值（指针为 nil 表示不修改）
+// visibility 仅管理员可修改：决定其他登录用户能否查看相册、能否向其中上传
 type updateAlbumRequest struct {
 	Name        *string `json:"name"`
 	Description *string `json:"description"`
+	Visibility  *string `json:"visibility"`
 }
 
 func (h StorageHandler) UpdateAlbum(c *gin.Context) {
@@ -150,6 +357,10 @@ func (h StorageHandler) UpdateAlbum(c *gin.Context) {
 	var req updateAlbumRequest
 	if err := c.ShouldBindJSON(&req); err != nil {
 		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid request"})
+		return
+	}
+	if req.Visibility != nil && !models.IsValidAlbumVisibility(*req.Visibility) {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "Invalid visibility"})
 		return
 	}
 	var album models.Album
@@ -164,6 +375,14 @@ func (h StorageHandler) UpdateAlbum(c *gin.Context) {
 	if role != "admin" && (album.CreatedBy == nil || *album.CreatedBy != userID) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
+	}
+	// 可见性是管理员的授权行为，相册属主本人也不能自行更改
+	if req.Visibility != nil {
+		if role != "admin" {
+			c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
+			return
+		}
+		album.Visibility = *req.Visibility
 	}
 	if req.Name != nil {
 		name := strings.TrimSpace(*req.Name)
@@ -227,6 +446,10 @@ func (h StorageHandler) DeleteAlbum(c *gin.Context) {
 			return err
 		}
 		if err := tx.Where("item_type = ? AND item_id = ?", "album", id).Delete(&models.CollectionItem{}).Error; err != nil {
+			return err
+		}
+		// 相册删除后其逐个授权记录一并清理
+		if err := tx.Where("album_id = ?", id).Delete(&models.AlbumGrant{}).Error; err != nil {
 			return err
 		}
 		if err := tx.Delete(&models.Album{}, "id = ?", id).Error; err != nil {
@@ -751,9 +974,9 @@ func (h StorageHandler) UploadImages(c *gin.Context) {
 		c.JSON(http.StatusNotFound, gin.H{"error": "Album not found"})
 		return
 	}
-	// 归属校验：普通用户只能上传到自己创建的相册
+	// 归属与可见性校验：普通用户只能上传到自己创建的相册、共享相册或被授权的公开隐私相册
 	uploaderID, uploaderRole, _ := middleware.CtxUser(c)
-	if !albumVisible(uploaderRole, uploaderID, album) {
+	if !albumUploadable(uploaderRole, uploaderID, album, h.isGranted(album.ID, uploaderID)) {
 		c.JSON(http.StatusForbidden, gin.H{"error": "Access denied"})
 		return
 	}
@@ -1158,6 +1381,7 @@ func albumToJSON(a models.Album) gin.H {
 		"description": a.Description,
 		"created_by":  createdBy,
 		"cover_image": cover,
+		"visibility":  a.Visibility,
 		"created_at":  a.CreatedAt,
 		"updated_at":  a.UpdatedAt,
 	}
