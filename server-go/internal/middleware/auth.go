@@ -135,14 +135,21 @@ func CtxRole(c *gin.Context) string {
 }
 
 // VisibleImageSubquery 返回当前用户可见图片的过滤条件
-// 管理员可见全部；普通用户可见自己上传的或自己相册内的图片
+// 管理员可见全部；普通用户按相册可见性区分：
+//   - 自己相册内的图片、共享相册内的图片：全部可见
+//   - 公开隐私相册内的图片：仅可见自己上传的
+//   - 全隐私相册（他人的）：不可见，即使图片是自己早先上传的
+//
+// 修改/删除权限另由处理器判断
 func VisibleImageSubquery(db *gorm.DB, userID uint32, role string) *gorm.DB {
 	if role == "admin" {
 		return db
 	}
 	return db.Where(
-		"uploaded_by = ? OR album_id IN (SELECT id FROM hmimg_albums WHERE created_by = ?)",
-		userID, userID,
+		"(album_id IN (SELECT id FROM hmimg_albums WHERE created_by = ? OR visibility = ?)"+
+			" OR (uploaded_by = ? AND album_id IN (SELECT id FROM hmimg_albums WHERE visibility <> ?)))",
+		userID, models.AlbumVisibilityShared,
+		userID, models.AlbumVisibilityPrivate,
 	)
 }
 

@@ -63,9 +63,10 @@
         </v-card-title>
         <v-card-text class="pa-6">
           <div class="mb-4">{{ $t('home.filesSelected', { count: files.length }) }}</div>
+          <div v-if="albums.length === 0" class="text-body-2 text-medium-emphasis mb-4">{{ $t('home.noUploadableAlbum') }}</div>
           <v-select
             v-model="uploadForm.albumId"
-            :items="albums"
+            :items="albumOptions"
             item-title="name"
             item-value="id"
             :label="$t('home.selectAlbum')"
@@ -118,6 +119,7 @@
 import { ref, reactive, onMounted, computed } from 'vue'
 import { useRouter } from 'vue-router'
 import api from '@/lib/api'
+import { visibilityLabelKey } from '@/lib/album'
 import { useUserStore } from '@/store/user'
 import { useSettingsStore } from '@/store/settings'
 import { useI18n } from 'vue-i18n'
@@ -157,7 +159,8 @@ const uploadForm = reactive({
 const fetchData = async () => {
   try {
     const res = await api.get('/albums')
-    albums.value = res.data
+    // 只列出当前用户有权上传的相册：自己创建的，或管理员设为共享 / 公开隐私的
+    albums.value = (res.data || []).filter(a => a.can_upload !== false)
     // Ensure settings are fetched
     if (settingsStore.websiteTitle === 'HMiMG') {
       await settingsStore.fetchPublicSettings()
@@ -166,6 +169,13 @@ const fetchData = async () => {
     console.error(e)
   }
 }
+
+// 下拉项附带可见性说明，让用户存入前就知道谁能看到这张图片
+const albumOptions = computed(() => albums.value.map(a => ({
+  id: a.id,
+  name: a.name,
+  props: { subtitle: t(visibilityLabelKey(a.visibility)) }
+})))
 
 const triggerFileInput = () => {
   const input = document.querySelector('.v-file-input input')

@@ -446,6 +446,14 @@ func (h AuthHandler) DeleteUser(c *gin.Context) {
 			if err := tx.Where("item_type = ? AND item_id IN ?", "album", albumIDs).Delete(&models.CollectionItem{}).Error; err != nil {
 				return err
 			}
+			// 被删除相册的逐个授权记录一并清理
+			if err := tx.Where("album_id IN ?", albumIDs).Delete(&models.AlbumGrant{}).Error; err != nil {
+				return err
+			}
+		}
+		// 该用户在他人相册上获得的授权随之失效
+		if err := tx.Where("user_id = ?", targetID).Delete(&models.AlbumGrant{}).Error; err != nil {
+			return err
 		}
 		if len(colIDs) > 0 {
 			if err := tx.Where("collection_id IN ?", colIDs).Delete(&models.CollectionItem{}).Error; err != nil {

@@ -25,6 +25,34 @@ type User struct {
 // TableName 指定该模型对应的数据库表名
 func (User) TableName() string { return "hmimg_users" }
 
+// 相册可见性（Album.Visibility 取值）
+//
+// 三种类型对"非属主、非管理员"的登录用户的规定：
+//   - shared：共享相册，所有登录用户可上传，且可见相册内的全部图片
+//   - dropbox：公开隐私相册，仅被逐个授权（AlbumGrant）的用户可上传，且只能看到自己上传的图片；
+//     未被授权的用户看不到该相册
+//   - private：全隐私相册，不可上传，相册与图片均不可见
+//
+// 相册属主与管理员对所有类型都拥有完整权限
+const (
+	AlbumVisibilityShared  = "shared"
+	AlbumVisibilityDropbox = "dropbox"
+	AlbumVisibilityPrivate = "private"
+)
+
+// AlbumVisibilities 全部合法的可见性取值，用于校验用户输入
+var AlbumVisibilities = []string{AlbumVisibilityShared, AlbumVisibilityDropbox, AlbumVisibilityPrivate}
+
+// IsValidAlbumVisibility 判断取值是否为合法的相册可见性
+func IsValidAlbumVisibility(v string) bool {
+	for _, item := range AlbumVisibilities {
+		if v == item {
+			return true
+		}
+	}
+	return false
+}
+
 // ============================================================
 // 相册模型 - 对应数据库表 hmimg_albums
 // ============================================================
@@ -34,6 +62,7 @@ type Album struct {
 	Description string    `gorm:"type:text"`         // 相册描述，支持长文本
 	CreatedBy   *uint32   `gorm:"index"`             // 创建者用户ID，外键关联 hmimg_users(id)，可为空（用户删除后设为NULL）
 	CoverImage  *string   `gorm:"size:255"`          // 封面图片文件名，可为空
+	Visibility  string    `gorm:"size:32;not null;default:private"` // 可见性：shared / dropbox / private，仅管理员可修改，见文件顶部说明
 	CreatedAt   time.Time `gorm:"autoCreateTime"`    // 创建时间
 	UpdatedAt   time.Time `gorm:"autoUpdateTime"`    // 更新时间
 
@@ -43,6 +72,20 @@ type Album struct {
 
 // TableName 指定该模型对应的数据库表名
 func (Album) TableName() string { return "hmimg_albums" }
+
+// ============================================================
+// 相册授权模型 - 对应数据库表 hmimg_album_grants
+// ============================================================
+// 记录管理员把某个公开隐私相册的上传权限授予了哪些普通用户（逐个授权）
+type AlbumGrant struct {
+	ID        uint32    `gorm:"primaryKey"`                        // 授权记录唯一标识，主键自增
+	AlbumID   uint32    `gorm:"not null;uniqueIndex:idx_album_user"` // 被授权的相册ID，与 UserID 组成唯一索引防止重复授权
+	UserID    uint32    `gorm:"not null;uniqueIndex:idx_album_user"` // 被授权的用户ID
+	CreatedAt time.Time `gorm:"autoCreateTime"`                    // 授权时间
+}
+
+// TableName 指定该模型对应的数据库表名
+func (AlbumGrant) TableName() string { return "hmimg_album_grants" }
 
 // ============================================================
 // 收藏集模型 - 对应数据库表 hmimg_collections

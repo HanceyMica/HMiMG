@@ -31,11 +31,12 @@ func UploadDirWritable(cfg config.Config) bool {
 
 // AutoMigrate 执行数据库自动迁移
 // 根据 Model 定义自动创建或更新数据库表结构
-// 支持的表：User、Album、Collection、Image、CollectionItem、Setting
+// 支持的表：User、Album、AlbumGrant、Collection、Image、CollectionItem、Setting
 func AutoMigrate(gdb *gorm.DB) error {
 	return gdb.AutoMigrate(
 		&models.User{},
 		&models.Album{},
+		&models.AlbumGrant{},
 		&models.Collection{},
 		&models.Image{},
 		&models.CollectionItem{},

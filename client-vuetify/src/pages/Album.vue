@@ -3,6 +3,38 @@
     <div class="d-flex align-center mb-4 flex-wrap">
       <v-btn icon="mdi-arrow-left" variant="text" @click="$router.back()"></v-btn>
       <h1 class="ml-2">{{ album.name }}</h1>
+      <!-- 可见性标识：共享 / 公开隐私相册对其他用户开放，全隐私相册不显示 -->
+      <v-chip
+        v-if="album.visibility && album.visibility !== 'private'"
+        size="small"
+        variant="tonal"
+        :color="visibilityChipColor(album.visibility)"
+        class="ml-3"
+      >
+        {{ $t(visibilityLabelKey(album.visibility)) }}
+      </v-chip>
+      <v-spacer></v-spacer>
+      <!-- 有上传权限（属主、管理员、或相册已开放）即可直接向当前相册存图 -->
+      <v-btn
+        v-if="album.can_upload"
+        variant="tonal"
+        color="primary"
+        size="small"
+        prepend-icon="mdi-cloud-upload-outline"
+        :loading="uploading"
+        class="mr-1"
+        @click="triggerPick"
+      >
+        {{ $t('manage.uploadToAlbum') }}
+      </v-btn>
+      <v-file-input
+        ref="fileInput"
+        v-model="pickedFiles"
+        multiple
+        accept="image/*"
+        class="d-none"
+        @update:model-value="onFilesPicked"
+      ></v-file-input>
       <!-- 相册创建者与管理员可以编辑、删除 -->
       <template v-if="canManage">
         <v-btn icon="mdi-cog" variant="text" class="ml-2" @click="openEdit"></v-btn>
@@ -97,6 +129,7 @@ import { useRoute, useRouter } from 'vue-router'
 import { useUserStore } from '@/store/user'
 import { useI18n } from 'vue-i18n'
 import api, { buildThumbUrl } from '@/lib/api'
+import { visibilityLabelKey, visibilityChipColor } from '@/lib/album'
 
 const route = useRoute()
 const router = useRouter()
@@ -195,6 +228,44 @@ const handleDelete = async () => {
 }
 
 const getThumbUrl = (path) => buildThumbUrl(path)
+
+// 直接上传到当前相册：复用后端 /upload，成功后通过全局事件通知图库与本页刷新
+const fileInput = ref(null)
+const pickedFiles = ref([])
+const uploading = ref(false)
+
+const triggerPick = () => {
+  fileInput.value?.$el?.querySelector('input')?.click()
+}
+
+const onFilesPicked = async (files) => {
+  const list = Array.from(files || []).slice(0, 20) // 后端单次最多 20 个文件
+  pickedFiles.value = []
+  if (list.length === 0 || !album.value) return
+  uploading.value = true
+  const formData = new FormData()
+  formData.append('albumId', album.value.id)
+  list.forEach(file => formData.append('images', file))
+  try {
+    const res = await api.post('/upload', formData, {
+      headers: { 'Content-Type': 'multipart/form-data' },
+      timeout: 0
+    })
+    const failures = res.data?.failures || []
+    if (failures.length > 0) {
+      showNotify(t('home.partialUploadFailed', { count: failures.length }), 'error')
+    } else {
+      showNotify(t('home.uploadSuccess'))
+    }
+    window.dispatchEvent(new CustomEvent('hmimg:images-uploaded', {
+      detail: { albumId: album.value.id, ids: res.data?.ids || [] }
+    }))
+  } catch (e) {
+    showNotify(e.response?.data?.error || t('home.uploadFailed'), 'error')
+  } finally {
+    uploading.value = false
+  }
+}
 
 const handleImagesUploaded = (event) => {
   const uploadedAlbumId = String(event.detail?.albumId || '')
