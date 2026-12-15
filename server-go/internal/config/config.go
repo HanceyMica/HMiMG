@@ -170,17 +170,28 @@ func Load() (Config, error) {
 		return Config{}, err
 	}
 	trustProxy := getBool("TRUST_PROXY", false)
+	dbDriver := strings.ToLower(getString("DB_DRIVER", "mysql"))
+	dbName := getString("DB_NAME", "hmimg_db")
+	dbConfigured := HasDatabaseConfig()
+	// SQLite 是单文件数据库，没有主机/账号：只设 DB_DRIVER=sqlite 即视为已配置，
+	// DB_NAME 当作文件路径使用，未指定时默认 data/hmimg.db
+	if dbDriver == "sqlite" || dbDriver == "sqlite3" {
+		if strings.TrimSpace(os.Getenv("DB_NAME")) == "" {
+			dbName = filepath.Join("data", "hmimg.db")
+		}
+		dbConfigured = true
+	}
 	return Config{
 		Port:              port,
 		JWTSecret:         jwtSecret,
-		DBDriver:          getString("DB_DRIVER", "mysql"),
+		DBDriver:          dbDriver,
 		DBHost:            getString("DB_HOST", "127.0.0.1"),
 		DBPort:            dbPort,
 		DBUser:            getString("DB_USER", "hmimg"),
 		DBPass:            getString("DB_PASSWORD", "hmimg_password"),
-		DBName:            getString("DB_NAME", "hmimg_db"),
+		DBName:            dbName,
 		DBSSLMode:         strings.TrimSpace(os.Getenv("DB_SSLMODE")),
-		DBConfigured:      HasDatabaseConfig(),
+		DBConfigured:      dbConfigured,
 		UploadDir:         uploadDir,
 		MaxUploadBytes:    getInt64("MAX_UPLOAD_BYTES", 200<<20),
 		CORSOrigins:       getCORSOrigins(),
